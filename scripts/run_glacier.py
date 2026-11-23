@@ -28,10 +28,10 @@ import time
 import traceback
 import warnings
 
-BASE_URL = ('https://cluster.klima.uni-bremen.de/~oggm/gdirs/oggm_v1.6/'
-            'L3-L5_files/2025.6/elev_bands/W5E5/per_glacier/')
-TB_FILE = ('https://cluster.klima.uni-bremen.de/~oggm/ref_mb_params/oggm_v1.6/'
-           'w5e5_rgi6_perglacier_temp_bias_v2025.6.2.csv')
+BASE_URL = ('https://cluster.klima.uni-bremen.de/~oggm/gdirs/oggm_v1.7/2026.11/'
+            'default_dx/elev_bands_lambda4/era5_iceboost/')
+TB_FILE = ('https://cluster.klima.uni-bremen.de/~oggm/gdirs/oggm_v1.7/2026.11/'
+           'default_dx/elev_bands_lambda4/_temp_bias/era5/temp_bias_rgi62.csv')
 
 
 def parse_args(argv=None):
@@ -49,8 +49,11 @@ def parse_args(argv=None):
     # Data
     p.add_argument('--base-url', default=BASE_URL,
                    help='preprocessed directories (level 3)')
-    p.add_argument('--prepro-border', type=int, default=80)
+    p.add_argument('--prepro-border', type=int, default=160)
     p.add_argument('--temp-bias-file', default=TB_FILE)
+    p.add_argument('--trapezoid-lambdas', type=float, default=4,
+                   help='the trapezoid_lambdas the preprocessed directories '
+                        'were made with (OGGM does not store it in them)')
     # The model runs
     p.add_argument('--spinup-years', type=int, default=30,
                    help='historical run before the RGI date (years)')
@@ -150,6 +153,7 @@ def main(argv=None):
 
     cfg.initialize(logging_level='WARNING')
     cfg.PATHS['working_dir'] = args.working_dir
+    cfg.PARAMS['trapezoid_lambdas'] = args.trapezoid_lambdas
     warnings.filterwarnings('ignore', message='Store data not found')
     try:
         t0 = time.time()

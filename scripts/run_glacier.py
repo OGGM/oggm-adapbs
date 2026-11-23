@@ -1,8 +1,9 @@
 """The plausible runs of one glacier with AdaPBS, then their runoff.
 
-The command line version of the notebooks ``dynamic_equifinality.ipynb`` and
-``dynamic_runoff_sensitivity.ipynb``, for many glaciers or on a cluster (see
-``scripts/README.md``). The defaults are the settings of the notebooks.
+The command line version of the notebooks ``dynamic_equifinality.ipynb``,
+``dynamic_runoff_sensitivity.ipynb`` and ``dynamic_projections.ipynb``, for
+many glaciers or on a cluster (see ``scripts/README.md``). The defaults are
+the settings of the notebooks.
 
 Example, on a laptop with 6 processes:
 
@@ -18,6 +19,11 @@ It writes, in the output directory:
   ``--no-hydro``;
 - ``<rgi_id>_runoff_metrics.nc``: the runoff metrics of these runs
   (:py:func:`oggm_adapbs.dynamic.runoff_metrics`);
+- with ``--gcm``, for each scenario of ``--ssps``:
+  ``<rgi_id>_hydro_<gcm>_<ssp>.nc``, the same plausible runs projected with
+  the climate of a GCM of GlacierMIP4 (bias-corrected to ERA5) until 2100,
+  and ``<rgi_id>_runoff_signatures_<gcm>_<ssp>.nc``, their peak water and
+  other signatures (:py:func:`oggm_adapbs.dynamic.runoff_signatures`);
 - ``<rgi_id>_log.json``: settings, run times and the status of each step.
 """
 import argparse
@@ -93,6 +99,19 @@ def parse_args(argv=None):
                         'weight')
     p.add_argument('--ref-area-yr', type=int, default=2000,
                    help='year of the glacier area defining the catchment')
+    # Projections
+    p.add_argument('--gcm', default=None,
+                   help='project the plausible runs with this GCM of '
+                        'GlacierMIP4, bias-corrected to ERA5 (e.g. '
+                        'MRI-ESM2-0). None: no projection')
+    p.add_argument('--ssps', nargs='+', default=['ssp126', 'ssp370', 'ssp585'],
+                   help='the scenarios of the projections')
+    p.add_argument('--projection-end-year', type=int, default=2101,
+                   help='end of the projections (January 1)')
+    p.add_argument('--gcm-dir', default=None,
+                   help='a local folder with the GCM files (same structure '
+                        'as on the server). None: download them (several '
+                        'GB per GCM and scenario)')
     return p.parse_args(argv)
 
 
@@ -141,7 +160,8 @@ def main(argv=None):
     from oggm_adapbs.dynamic import (DYNAMIC_PARAMS,
                                      dynamic_equifinality_adapbs,
                                      select_particles, dynamic_hydro_rerun,
-                                     runoff_metrics, save_netcdf)
+                                     runoff_metrics, runoff_signatures,
+                                     process_era5_corrected_gcm, save_netcdf)
     rgi_id = args.rgi_id
     os.makedirs(args.output_dir, exist_ok=True)
     out = os.path.join(args.output_dir, rgi_id)
@@ -185,9 +205,9 @@ def main(argv=None):
                    status='adapbs done')
         write_log()
 
+        idx, w = select_particles(ds, weight_fraction=args.weight_fraction)
         if not args.no_hydro:
             t0 = time.time()
-            idx, w = select_particles(ds, weight_fraction=args.weight_fraction)
             dh = dynamic_hydro_rerun(gdir, ds, idx, w,
                                      ref_area_yr=args.ref_area_yr,
                                      n_workers=args.n_workers)
@@ -196,7 +216,29 @@ def main(argv=None):
             save_netcdf(runoff_metrics(dh), f'{out}_runoff_metrics.nc')
             log.update(hydro_runs=len(idx),
                        hydro_failed=int((dh.status != 'ok').sum()),
-                       hydro_wall_time_s=dh.attrs['wall_time_s'])
+                       hydro_wall_time_s=dh.attrs['wall_time_s'],
+                       status='hydro done')
+            write_log()
+
+        # Projections: the same plausible runs, with the climate of a GCM
+        # after the end of the historical climate data
+        for ssp in (args.ssps if args.gcm else []):
+            t0 = time.time()
+            suffix = process_era5_corrected_gcm(gdir, args.gcm, ssp,
+                                                gcm_dir=args.gcm_dir)
+            dp = dynamic_hydro_rerun(
+                gdir, ds, idx, w, ref_area_yr=args.ref_area_yr,
+                gcm_filesuffix=suffix,
+                projection_end_year=args.projection_end_year,
+                n_workers=args.n_workers)
+            dp.attrs['wall_time_s'] = time.time() - t0
+            save_netcdf(dp, f'{out}_hydro_{args.gcm}_{ssp}.nc')
+            save_netcdf(runoff_signatures(dp),
+                        f'{out}_runoff_signatures_{args.gcm}_{ssp}.nc')
+            log[f'projection_{args.gcm}_{ssp}'] = dict(
+                runs=len(idx), failed=int((dp.status != 'ok').sum()),
+                wall_time_s=dp.attrs['wall_time_s'])
+            write_log()
         log['status'] = 'ok'
     except Exception:
         log['status'] = 'error'

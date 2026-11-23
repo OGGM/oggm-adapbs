@@ -6,8 +6,8 @@
 #   $1: the frozen copy of the code made by submit.sh
 #
 # The work happens in an apptainer container which sees only the frozen code
-# (read-only), the download cache (read-only, optional) and the job's own
-# scratch. The outputs are copied to $OUTPUT_ROOT/$EXP_NAME at the end,
+# (read-only), the download cache and the other READONLY_BINDS (read-only,
+# optional) and the job's own scratch. The outputs are copied to $OUTPUT_ROOT/$EXP_NAME at the end,
 # outside the container.
 set -euo pipefail
 
@@ -25,6 +25,11 @@ if [ -n "${DOWNLOAD_CACHE:-}" ]; then
     CACHE_BIND=(--bind "$DOWNLOAD_CACHE:$DOWNLOAD_CACHE:ro")
     CACHE_ENV="export OGGM_DOWNLOAD_CACHE=$DOWNLOAD_CACHE OGGM_DOWNLOAD_CACHE_RO=1"
 fi
+# Other folders the container may read, read-only (e.g. where the symlinks
+# of the download cache point to)
+for d in ${READONLY_BINDS:-}; do
+    CACHE_BIND+=(--bind "$d:$d:ro")
+done
 
 # --containall: empty home, /tmp and environment (nothing from the host)
 # --no-mount bind-paths: ignore the binds of the cluster's apptainer config

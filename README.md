@@ -63,11 +63,25 @@ or, for development, clone this repository and run `pip install -e .`
   more efficiently). Each particle inverts the ice thickness with its own MB
   parameters and Glen A, makes a starting glacier in a constant climate with a
   temperature offset (the "initial state period"), then runs with the
-  historical climate. Observations: geodetic MB, RGI area and IceBoost mean
-  thickness or volume (`dynamic_equifinality_adapbs`, with a pool of
-  processes). The plausible runs can be rerun with OGGM's hydrological output
-  (`select_particles`, `dynamic_hydro_rerun`) for runoff metrics
-  (`runoff_metrics`).
+  historical climate. The code follows three steps, one module each:
+  1. `dynamic.run`: run the model for one parameter set
+     (`run_dynamic_particle`, with or without OGGM's hydrological output,
+     optionally with a projection after the historical run, with the
+     ERA5-corrected GCMs of GlacierMIP4: `process_era5_corrected_gcm`;
+     `ParticlePool` runs many in parallel). No observations here.
+  2. Compute numbers from the runs: `dynamic.observations` reads the
+     observations and their errors (geodetic MB, RGI area, IceBoost mean
+     thickness or volume: `dynamic_observations`) and computes the model's
+     value of each of them for a run (`model_counterparts`);
+     `dynamic.metrics` computes metrics which need no observations, for
+     sensitivity analyses (`runoff_metrics`, and `runoff_signatures`: peak
+     water and other signatures of Aguayo et al., 2024).
+  3. `dynamic.equifinality`: AdaPBS with steps 1 and 2 as forward model
+     (`dynamic_equifinality_adapbs`), then the choice of the plausible runs
+     (`select_particles`) and their rerun with the hydrological output
+     (`dynamic_hydro_rerun`), with or without a projection.
+
+  Everything is available from `oggm_adapbs.dynamic`.
 - `example_workflows/`: notebooks.
   - `wgms_static_calibration.ipynb`: the AdaPBS version of OGGM's
     `mb_calibration_to_rmsd` (annual MB), then with the winter and summer MB.
@@ -83,9 +97,15 @@ or, for development, clone this repository and run `pip install -e .`
     of the previous notebook rerun with OGGM's hydrological output; runoff
     metrics (mean runoff, seasonality, share of glacier melt) and a simple
     analysis of which parameters drive their spread.
+  - `dynamic_projections.ipynb` (experimental): the plausible runs of
+    Vernagtferner and the Great Aletsch Glacier projected to 2100 (one GCM of
+    GlacierMIP4, three scenarios); peak water and other runoff signatures, and
+    which parameters drive their spread.
 - `scripts/`: the same workflow for one glacier from the command line
-  (`run_glacier.py`), and slurm scripts to run many glaciers on a cluster
-  (see `scripts/README.md`).
+  (`run_glacier.py`, with projections as an option), and slurm scripts to run
+  many glaciers on a cluster (see `scripts/README.md`).
+- `docs/decisions.md`: the main design decisions, with their reasons and
+  dates, and the open questions.
 
 Example:
 

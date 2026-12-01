@@ -99,6 +99,15 @@ section. Open questions are at the bottom.
   temp_melt replaces the melt threshold. Like the other MB parameters, they go to the particle's own
   settings file. Not varied by default, and not written at all unless they
   vary, so earlier runs and saved files are unchanged.
+- **A choice of observations** (Dec 1): any combination of the geodetic MB,
+  the area and the mean thickness or volume (`obs_names`, in the script
+  `--observations`), each with its error; at least one. Default: all three, as
+  before. Only the chosen data are read (a glacier without IceBoost can run
+  on the MB and the area), and without a volume observation there is no early
+  rejection. Fewer observations widen the plausible runs (e.g. without the
+  thickness, Glen's A is barely constrained): a result, not a failure. If an 
+  empty list is given e.g. `--observations`, or `obs_names=[]`, then this will 
+  return an error.
 
 ## Running on a cluster
 

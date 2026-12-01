@@ -447,6 +447,41 @@ class TestDynamic:
         with pytest.raises(InvalidParamsError):
             dynamic_observations(gdir, volume_target='mass', **kw)
 
+        # A choice of observations, in the given order ('mb' is 'dmdtda')
+        full = dynamic_observations(gdir, **kw)
+        obs = dynamic_observations(gdir, obs_names=['thickness', 'mb'], **kw)
+        assert obs.names == ['thickness', 'dmdtda']
+        assert_allclose(obs.values, full.values[[2, 0]])
+        assert_allclose(obs.errors, full.errors[[2, 0]])
+        assert_allclose(obs.volume_bounds(5), (0, 1.2))
+        assert 'area_err' not in obs.settings
+        # Only the data of the chosen observations are read: no IceBoost
+        # table without thickness or volume
+        kw_nov = {k: v for k, v in kw.items()
+                  if k not in ('ref_volume', 'ref_volume_err')}
+        obs = dynamic_observations(gdir, obs_names=['mb'],
+                                   volume_file_path='/nonexistent.parquet',
+                                   **kw_nov)
+        assert obs.names == ['dmdtda']
+        assert_allclose(obs.values, [-700])
+        assert_allclose(obs.errors, [100])
+        assert obs.volume_bounds(5) is None
+        assert set(obs.settings) == {'mb_err_factor'}
+        obs = dynamic_observations(gdir, obs_names='area', **kw_nov)
+        assert obs.names == ['area']
+        assert_allclose(obs.errors, full.errors[[1]])
+        assert obs.volume_bounds(5) is None
+        # Invalid choices, and an observation without a positive error
+        for names in [[], ['mass'], ['thickness', 'volume']]:
+            with pytest.raises(InvalidParamsError):
+                dynamic_observations(gdir, obs_names=names, **kw)
+        with pytest.raises(InvalidParamsError):
+            dynamic_observations(gdir, obs_names=['mb'],
+                                 **{**kw, 'ref_mb_err': 0})
+        with pytest.raises(InvalidParamsError):
+            dynamic_observations(gdir, obs_names=['mb'],
+                                 **{**kw, 'mb_err_factor': np.nan})
+
     @pytest.mark.slow
     def test_dynamic_equifinality_adapbs(self, hef_gdir):
         gdir = hef_gdir
@@ -541,6 +576,18 @@ class TestDynamic:
         assert not [f for f in os.listdir(gdir.dir) if 'adapbs' in f]
 
         kwargs.update(obs_kw, state_year=2000)
+        # Only the MB: no early rejection (no volume observation)
+        ds4 = dynamic_equifinality_adapbs(
+            gdir, obs_names=['mb'], calibrate_params=['melt_f', 'prcp_fac'],
+            **kwargs)
+        assert list(ds4.obs.values) == ['dmdtda']
+        assert_allclose(ds4.ref_obs, [-700])
+        assert ds4.pred.shape[-1] == 1
+        assert np.isnan(ds4.attrs['reject_sigma'])
+        assert not (ds4.status == 'rejected').any()
+        assert (ds4.status == 'ok').sum() > 20
+        assert_allclose(ds4.weight.sum(), 1)
+
         with pytest.raises(InvalidParamsError):
             dynamic_equifinality_adapbs(gdir,
                                         **{**kwargs, 'initial_state_years': 0})

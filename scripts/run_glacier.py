@@ -66,6 +66,15 @@ def parse_args(argv=None):
     p.add_argument('--initial-state-years', type=int, default=20,
                    help='initial state period (0: none)')
     # Observations and their errors
+    # (a new observation: add it to dynamic.observations and here)
+    p.add_argument('--observations', nargs='+',
+                   default=['mb', 'area', 'thickness'],
+                   choices=['mb', 'area', 'thickness', 'volume'],
+                   help='the observations AdaPBS compares the runs with, any '
+                        'combination of: the geodetic MB, the RGI area, and '
+                        'the IceBoost mean thickness or volume (the same '
+                        'data, so not both). Each comes with its error '
+                        '(options below)')
     p.add_argument('--mb-err-factor', type=float, default=0.2,
                    help='factor on the geodetic MB error')
     p.add_argument('--area-err', type=float, default=0.05,
@@ -75,10 +84,6 @@ def parse_args(argv=None):
     p.add_argument('--area-k', type=float, default=0.25,
                    help='weight of the squared terminus step in the area '
                         'variance (0.25: half a grid point)')
-    p.add_argument('--volume-target', default='thickness',
-                   choices=['thickness', 'volume'],
-                   help='compare the mean thickness (IceBoost volume / '
-                        'area) or the volume')
     p.add_argument('--volume-rel-err', type=float, default=0.2,
                    help='error of the mean thickness (or volume), '
                         'relative, the same for all glaciers')
@@ -260,13 +265,14 @@ def main(argv=None):
         say.info(f'=== {rgi_id}: AdaPBS, {len(params)} parameters '
                  f'({", ".join(params)}), {args.n_particles} particles x up '
                  f'to {args.max_iterations} iterations (stops at Neff/Ne '
-                 f'{args.neff_threshold:g}), {args.n_workers} processes')
+                 f'{args.neff_threshold:g}), {args.n_workers} processes, '
+                 f'observations: {", ".join(args.observations)}')
         ds = dynamic_equifinality_adapbs(
             gdir, spinup_years=args.spinup_years,
             initial_state_years=args.initial_state_years,
             mb_err_factor=args.mb_err_factor,
             area_err=args.area_err, area_k=args.area_k,
-            volume_target=args.volume_target,
+            obs_names=args.observations,
             volume_rel_err=(args.volume_rel_err
                             if args.volume_err_factor is None else None),
             volume_err_factor=(1. if args.volume_err_factor is None

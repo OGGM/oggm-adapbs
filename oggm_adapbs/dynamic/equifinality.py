@@ -197,7 +197,9 @@ def dynamic_equifinality_adapbs(gdir, *,
     glacier matches the observations (see :py:mod:`oggm_adapbs.dynamic` for
     the purpose and :py:mod:`oggm_adapbs.dynamic.run` for the model): by
     default the geodetic MB, the area (``area_min_h``, ice thicker than 2 m)
-    and the mean thickness (volume / total area) at ``state_year``. Nothing
+    and the mean thickness (volume / total area) at ``state_year``; any of
+    them with ``obs_names`` (see
+    :py:func:`oggm_adapbs.dynamic.observations.dynamic_observations`). Nothing
     is written to the glacier directory (the particles' files are deleted).
 
     Parameters
@@ -225,7 +227,8 @@ def dynamic_equifinality_adapbs(gdir, *,
     reject_sigma : float or None
         reject particles whose inverted volume (or volume / ref_area) is
         further than reject_sigma errors from the target, before the
-        dynamical runs (they get a zero weight). None: no rejection
+        dynamical runs (they get a zero weight). None, or no volume or
+        thickness observation: no rejection
     calibrate_params : list of str
         the parameters which vary (any of ``ALL_DYNAMIC_PARAMS``). The others
         stay at their prior centre
@@ -342,7 +345,7 @@ def dynamic_equifinality_adapbs(gdir, *,
     prior_sd = np.broadcast_to(prior_sd, x_c.shape).astype(float)
     ds.attrs.update(rgi_id=gdir.rgi_id,
                     prior_sd=prior_sd,
-                    reject_sigma=np.nan if reject_sigma is None
+                    reject_sigma=np.nan if volume_bounds is None
                     else reject_sigma,
                     n_particles=n_particles, max_iterations=max_iterations,
                     neff_threshold=neff_threshold)

@@ -64,9 +64,9 @@ from oggm_adapbs.dynamic.run import (  # noqa: F401
     check_climate_period, historical_climate_end_year,
     process_era5_corrected_gcm, run_dynamic_particle, ParticlePool)
 from oggm_adapbs.dynamic.observations import (  # noqa: F401
-    ICEBOOST_URL, ICEBOOST_FILES, PARTICLE_OBS, iceboost_volume, geodetic_mb,
-    terminus_step_km2, area_error_km2, model_counterparts, Observations,
-    dynamic_observations)
+    ICEBOOST_URL, ICEBOOST_FILES, PARTICLE_OBS, OBS_ALIASES, iceboost_volume,
+    geodetic_mb, terminus_step_km2, area_error_km2, model_counterparts,
+    Observations, check_obs_names, dynamic_observations)
 from oggm_adapbs.dynamic.metrics import (  # noqa: F401
     runoff_metrics, runoff_signatures)
 from oggm_adapbs.dynamic.equifinality import (  # noqa: F401

@@ -20,9 +20,10 @@ RUN_ARGS="--n-particles 500 --max-iterations 20 --seed 0"
 #                  --phase-shift-min -3  --phase-shift-max 3 (K)
 #                  --temp-melt-min -1.5  --temp-melt-max 0.5 (C)
 #                  --prior-sd 1.4 (logit-normal sd; melt_f: OGGM's bounds)
-#   Observations:  --mb-err-factor 0.2 (x the geodetic MB error)
+#   Observations:  --observations mb area thickness (any combination of mb,
+#                    area, and thickness or volume)
+#                  --mb-err-factor 0.2 (x the geodetic MB error)
 #                  --area-err 0.05  --area-k 0.25
-#                  --volume-target thickness|volume
 #                  --volume-rel-err 0.2, or --volume-err-factor F (x IceBoost's)
 #   Model runs:    --spinup-years 30  --initial-state-years 20 (0: none)
 #   Hydro rerun:   --no-hydro  --weight-fraction 0.999  --ref-area-yr 2000

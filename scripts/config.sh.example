@@ -8,6 +8,29 @@ EXP_NAME=wide_priors
 # Add e.g. "--gcm MRI-ESM2-0" for projections (scenarios: --ssps, default
 # ssp126 ssp370 ssp585)
 RUN_ARGS="--n-particles 500 --max-iterations 20 --seed 0"
+# Other arguments, with their defaults (--working-dir, --output-dir and
+# --n-workers are set by run_slurm.sh):
+#   AdaPBS:        --n-particles 500  --max-iterations 20  --neff-threshold 0.3
+#                  --seed 0
+#   Parameters:    --climate-params [phase_shift] [temp_melt]  (none by default)
+#   Prior bounds:  --temp-bias-range 10 (K, +- the informed value)
+#                  --glen-a-range 1 (log10 A factor, +-)
+#                  --prcp-fac-min 0.5  --prcp-fac-max 5
+#                  --offset-min -3  --offset-max 2 (initial state offset, K)
+#                  --phase-shift-min -3  --phase-shift-max 3 (K)
+#                  --temp-melt-min -1.5  --temp-melt-max 0.5 (C)
+#                  --prior-sd 1.4 (logit-normal sd; melt_f: OGGM's bounds)
+#   Observations:  --mb-err-factor 0.2 (x the geodetic MB error)
+#                  --area-err 0.05  --area-k 0.25
+#                  --volume-target thickness|volume
+#                  --volume-rel-err 0.2, or --volume-err-factor F (x IceBoost's)
+#   Model runs:    --spinup-years 30  --initial-state-years 20 (0: none)
+#   Hydro rerun:   --no-hydro  --weight-fraction 0.999  --ref-area-yr 2000
+#   Projections:   --gcm NAME (default: none)  --ssps ssp126 ssp370 ssp585
+#                  --projection-end-year 2101  --gcm-dir DIR
+#   Data:          --base-url URL  --prepro-border 160  --temp-bias-file URL
+#                  --trapezoid-lambdas 4
+# Full descriptions: python scripts/run_glacier.py --help
 
 # --- Slurm (one array task per glacier)
 SLURM_PARTITION=main

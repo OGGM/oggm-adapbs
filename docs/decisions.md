@@ -93,6 +93,12 @@ section. Open questions are at the bottom.
 - **Projections** (Nov 23): the GCMs of GlacierMIP4 bias-corrected to ERA5
   (quantile delta mapping, 1980-2019), used without further correction from
   the end of the ERA5 data (January 2026), as in OGGM's GlacierMIP4 runs.
+- **phase_shift and temp_melt, optional** (Dec 1): two more MB parameters
+  which can vary, for the uncertainty of the rain/snow partitioning and of
+  the melt threshold. phase_shift (K) shifts both rain/snow thresholds;
+  temp_melt replaces the melt threshold. Like the other MB parameters, they go to the particle's own
+  settings file. Not varied by default, and not written at all unless they
+  vary, so earlier runs and saved files are unchanged.
 
 ## Running on a cluster
 

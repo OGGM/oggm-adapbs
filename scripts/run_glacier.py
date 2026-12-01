@@ -65,16 +65,27 @@ def parse_args(argv=None):
                    help='historical run before the RGI date (years)')
     p.add_argument('--initial-state-years', type=int, default=20,
                    help='initial state period (0: none)')
-    # Observation errors
+    # Observations and their errors
     p.add_argument('--mb-err-factor', type=float, default=0.2,
                    help='factor on the geodetic MB error')
+    p.add_argument('--area-err', type=float, default=0.05,
+                   help='error of the RGI area, relative (the error also '
+                        'has a term for the terminus grid point, see '
+                        '--area-k)')
+    p.add_argument('--area-k', type=float, default=0.25,
+                   help='weight of the squared terminus step in the area '
+                        'variance (0.25: half a grid point)')
+    p.add_argument('--volume-target', default='thickness',
+                   choices=['thickness', 'volume'],
+                   help='compare the mean thickness (IceBoost volume / '
+                        'area) or the volume')
     p.add_argument('--volume-rel-err', type=float, default=0.2,
-                   help='error of the mean thickness, relative, the same '
-                        'for all glaciers')
+                   help='error of the mean thickness (or volume), '
+                        'relative, the same for all glaciers')
     p.add_argument('--volume-err-factor', type=float, default=None,
                    help='instead of --volume-rel-err: the error of the mean '
-                        'thickness is this factor times the relative '
-                        'IceBoost error of the glacier')
+                        'thickness (or volume) is this factor times the '
+                        'relative IceBoost error of the glacier')
     # Prior: wide, nearly uniform (logit-normal centred mid-range)
     p.add_argument('--prior-sd', type=float, default=1.4)
     p.add_argument('--temp-bias-range', type=float, default=10,
@@ -87,9 +98,22 @@ def parse_args(argv=None):
                    help='initial state offset, lower bound (K)')
     p.add_argument('--offset-max', type=float, default=2,
                    help='initial state offset, upper bound (K)')
+    p.add_argument('--climate-params', nargs='*', default=[],
+                   choices=['phase_shift', 'temp_melt'],
+                   help='also vary these MB parameters (default: none, the '
+                        'values of the settings)')
+    p.add_argument('--phase-shift-min', type=float, default=-3,
+                   help='shift of the rain/snow thresholds, lower bound (K)')
+    p.add_argument('--phase-shift-max', type=float, default=3)
+    p.add_argument('--temp-melt-min', type=float, default=-1.5,
+                   help='melt threshold temperature, lower bound (C)')
+    p.add_argument('--temp-melt-max', type=float, default=0.5)
     # AdaPBS
     p.add_argument('--n-particles', type=int, default=500)
     p.add_argument('--max-iterations', type=int, default=20)
+    p.add_argument('--neff-threshold', type=float, default=0.3,
+                   help='AdaPBS adapts while Neff / n-particles is below '
+                        'this')
     p.add_argument('--seed', type=int, default=0)
     # Hydro rerun
     p.add_argument('--no-hydro', action='store_true',
@@ -135,7 +159,8 @@ def wide_prior(gdir, args):
     bounds for melt_f, prcp_fac between prcp_fac_min and prcp_fac_max (both
     in log10), the informed temp_bias +- temp_bias_range, A from 0.1 to 10
     times the default, the initial state offset between offset_min and
-    offset_max. The centres are mid-range."""
+    offset_max, and the --climate-params which vary between their min and
+    max. The centres are mid-range."""
     import numpy as np
     from oggm_adapbs.dynamic import dynamic_prior
     tb = dynamic_prior(gdir, temp_bias_file_path=args.temp_bias_file
@@ -150,7 +175,11 @@ def wide_prior(gdir, args):
               'log10_glen_a_factor': (-args.glen_a_range, args.glen_a_range),
               'initial_state_temp_offset': (args.offset_min,
                                             args.offset_max)}
-    centre = {p: (lo + hi) / 2 for p, (lo, hi) in bounds.items()}
+    # Only the ones which vary: the others keep the values of the settings
+    climate = {'phase_shift': (args.phase_shift_min, args.phase_shift_max),
+               'temp_melt': (args.temp_melt_min, args.temp_melt_max)}
+    bounds.update({p: climate[p] for p in args.climate_params})
+    centre ={p: (lo + hi) / 2 for p, (lo, hi) in bounds.items()}
     return centre, bounds
 
 
@@ -179,13 +208,15 @@ def main(argv=None):
         t0 = time.time()
         gdir = init_gdir(rgi_id, args)
         centre, bounds = wide_prior(gdir, args)
-        params = list(DYNAMIC_PARAMS)
+        params = list(DYNAMIC_PARAMS) + list(args.climate_params)
         if args.initial_state_years == 0:
             params.remove('initial_state_temp_offset')
         ds = dynamic_equifinality_adapbs(
             gdir, spinup_years=args.spinup_years,
             initial_state_years=args.initial_state_years,
             mb_err_factor=args.mb_err_factor,
+            area_err=args.area_err, area_k=args.area_k,
+            volume_target=args.volume_target,
             volume_rel_err=(args.volume_rel_err
                             if args.volume_err_factor is None else None),
             volume_err_factor=(1. if args.volume_err_factor is None
@@ -194,7 +225,8 @@ def main(argv=None):
             prior_bounds=bounds, prior_sd=args.prior_sd,
             temp_bias_file_path=args.temp_bias_file,
             n_particles=args.n_particles,
-            max_iterations=args.max_iterations, seed=args.seed,
+            max_iterations=args.max_iterations,
+            neff_threshold=args.neff_threshold, seed=args.seed,
             n_workers=args.n_workers)
         ds.attrs['wall_time_s'] = time.time() - t0
         save_netcdf(ds, f'{out}_adapbs.nc')

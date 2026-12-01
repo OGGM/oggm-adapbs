@@ -34,6 +34,14 @@ log10_glen_a_factor, used for the inversion and the dynamics) and
 initial_state_temp_offset (K, added to temp_bias during the initial state
 period only).
 
+Two optional parameters of the MB model (``CLIMATE_PARAMS``, not varied by
+default): ``phase_shift`` (K, added to both rain/snow
+thresholds ``temp_all_solid`` and ``temp_all_liq`` of the settings) and
+``temp_melt`` (C, the temperature above which melt occurs). Like the other
+MB parameters, they are written to the particle's own settings file, so
+they apply to its inversion, initial state period, historical run and
+projection only. A particle without them keeps the values of the settings.
+
 :py:class:`ParticlePool` runs many particles in parallel.
 """
 import copy
@@ -68,8 +76,12 @@ from oggm_adapbs.massbalance import MB_PARAMS
 LOG_MB_PARAMS = {'log10_melt_f': 'melt_f', 'log10_prcp_fac': 'prcp_fac'}
 DYNAMIC_PARAMS = ('log10_melt_f', 'log10_prcp_fac', 'temp_bias',
                   'log10_glen_a_factor', 'initial_state_temp_offset')
-# Also possible: melt_f and prcp_fac themselves instead of their log10
-ALL_DYNAMIC_PARAMS = DYNAMIC_PARAMS + ('melt_f', 'prcp_fac')
+# Optional parameters of the MB model (see mb_settings): the shift of the
+# rain/snow thresholds (K) and the melt threshold temperature (C)
+CLIMATE_PARAMS = ('phase_shift', 'temp_melt')
+# Also possible: melt_f and prcp_fac themselves instead of their log10, and
+# the CLIMATE_PARAMS
+ALL_DYNAMIC_PARAMS = DYNAMIC_PARAMS + ('melt_f', 'prcp_fac') + CLIMATE_PARAMS
 
 # What OGGM stores for each year of a run (OGGM's names and units), and the
 # thickness threshold of the area (``area_min_h_m2``)
@@ -96,6 +108,27 @@ def mb_param_values(params):
         lp = f'log10_{p}'
         out[p] = float(10 ** params[lp]) if lp in params else float(params[p])
     return out
+
+
+def mb_settings(gdir, params, settings_filesuffix=''):
+    """The settings of the MB model which a particle writes to its own
+    settings file: melt_f, prcp_fac and temp_bias, and the
+    ``CLIMATE_PARAMS`` if the particle has them.
+
+    ``phase_shift`` is added to the ``temp_all_solid`` and ``temp_all_liq``
+    of the parent settings (``settings_filesuffix``); ``temp_melt``
+    replaces the one of the settings.
+    """
+    data = mb_param_values(params)
+    if 'phase_shift' in params:
+        base = gdir.read_settings(['temp_all_solid', 'temp_all_liq'],
+                                  filesuffix=settings_filesuffix)
+        shift = float(params['phase_shift'])
+        data['temp_all_solid'] = float(base['temp_all_solid']) + shift
+        data['temp_all_liq'] = float(base['temp_all_liq']) + shift
+    if 'temp_melt' in params:
+        data['temp_melt'] = float(params['temp_melt'])
+    return data
 
 
 def period_years(period):
@@ -231,7 +264,7 @@ def _inversion_and_initial_state(gdir, params, s, *, state_year, spinup_years,
     glen_a = glen_a_ref * 10 ** params['log10_glen_a_factor']
     task_kwargs = dict(settings_filesuffix=s, add_to_log_file=False)
     mbp = mb_param_values(params)
-    data = {**mbp,
+    data = {**mb_settings(gdir, params, settings_filesuffix),
             'store_diagnostic_variables': DIAGNOSTIC_VARIABLES,
             'min_ice_thick_for_area': MIN_ICE_THICK_FOR_AREA}
     data.update(extra_settings or {})
@@ -331,7 +364,9 @@ def run_dynamic_particle(gdir, params, filesuffix, *,
         the glacier directory
     params : dict
         values of all ``DYNAMIC_PARAMS`` (or melt_f / prcp_fac instead of
-        their log10)
+        their log10), and optionally of the ``CLIMATE_PARAMS``
+        (``phase_shift``, ``temp_melt``; default: the values of the
+        settings)
     filesuffix : str
         unique suffix of the particle's files (not empty)
     state_year : int

@@ -8,8 +8,8 @@ from numpy.testing import assert_allclose
 
 from oggm import cfg
 from oggm.exceptions import InvalidParamsError
-from oggm_adapbs.dynamic import (DYNAMIC_PARAMS, dynamic_prior,
-                                 mb_param_values,
+from oggm_adapbs.dynamic import (DYNAMIC_PARAMS, CLIMATE_PARAMS,
+                                 dynamic_prior, mb_param_values, mb_settings,
                                  terminus_step_km2, area_error_km2,
                                  run_dynamic_particle, ParticlePool,
                                  RUNOFF_VARIABLES,
@@ -184,6 +184,22 @@ class TestDynamic:
             dynamic_prior(hef_gdir, prior_bounds={
                 'initial_state_temp_offset': (1, 2)})
 
+        # The CLIMATE_PARAMS: not in the default prior (the particles keep
+        # the values of the settings)
+        prior = dynamic_prior(hef_gdir)
+        for p in CLIMATE_PARAMS:
+            assert p not in prior['centre']
+        prior = dynamic_prior(hef_gdir, list(DYNAMIC_PARAMS) +
+                              list(CLIMATE_PARAMS),
+                              prior_bounds={'temp_melt': (-1.5, 0.5)},
+                              prior_centre={'temp_melt': -0.5})
+        assert_allclose(prior['x_centre'][-2:], [0, -0.5])
+        assert_allclose(prior['x_min'][-2:], [-3, -1.5])
+        assert_allclose(prior['x_max'][-2:], [3, 0.5])
+        prior = dynamic_prior(hef_gdir, ['temp_melt'])
+        assert_allclose(prior['x_centre'], hef_gdir.settings['temp_melt'])
+        assert_allclose(prior['x_max'] - prior['x_min'], 2)
+
     def test_area_error(self, hef_gdir):
         fls = hef_gdir.read_store('model_flowlines')
         step = terminus_step_km2(fls)
@@ -277,6 +293,40 @@ class TestDynamic:
         c = model_counterparts(dis, rgi_area_m2=gdir.rgi_area_m2,
                                **OBS_KWARGS)
         assert np.all(np.isnan(list(c.values())))
+        assert not [f for f in os.listdir(gdir.dir) if '_test_' in f]
+
+    def test_run_dynamic_particle_climate_params(self, hef_gdir):
+        gdir = hef_gdir
+        glen_a_ref = cfg.PARAMS['inversion_glen_a']
+        s = gdir.settings
+        # The particle's settings
+        p = _params(gdir, phase_shift=1., temp_melt=0.)
+        data = mb_settings(gdir, p)
+        assert_allclose(data['temp_all_solid'], s['temp_all_solid'] + 1)
+        assert_allclose(data['temp_all_liq'], s['temp_all_liq'] + 1)
+        assert data['temp_melt'] == 0.
+        assert 'temp_melt' not in mb_settings(gdir, _params(gdir))
+
+        def run(name, **kw):
+            out = run_dynamic_particle(gdir, _params(gdir, **kw),
+                                       f'_test_{name}', glen_a_ref=glen_a_ref,
+                                       **RUN_KWARGS)
+            assert out['status'] == 'ok'
+            return out
+
+        ref = run('cref')
+        # The values of the settings: the same glacier as without them
+        same = run('csame', phase_shift=0., temp_melt=s['temp_melt'])
+        assert_allclose(same['volume_m3'], ref['volume_m3'])
+        # More snow (higher rain/snow thresholds) or less melt (higher melt
+        # threshold): a larger glacier at the end of the run
+        snow = run('csnow', phase_shift=1.)
+        cold = run('cmelt', temp_melt=s['temp_melt'] + 1)
+        assert snow['volume_m3'][-1] > ref['volume_m3'][-1]
+        assert cold['volume_m3'][-1] > ref['volume_m3'][-1]
+        # Only the particle's settings change
+        assert gdir.settings['temp_melt'] == s['temp_melt']
+        assert gdir.settings_filesuffix == ''
         assert not [f for f in os.listdir(gdir.dir) if '_test_' in f]
 
     def test_run_dynamic_particle_hydro(self, hef_gdir):
@@ -465,6 +515,29 @@ class TestDynamic:
                                                  'initial_state_temp_offset']
         assert_allclose(ds2.glen_a, cfg.PARAMS['inversion_glen_a'])
         assert (ds2.status == 'ok').sum() > 20
+        assert not [f for f in os.listdir(gdir.dir) if 'adapbs' in f]
+
+        # The CLIMATE_PARAMS vary too (in a pool of processes), and their
+        # values go to the hydro rerun
+        ds3 = dynamic_equifinality_adapbs(
+            gdir, observations=obs,
+            calibrate_params=['melt_f', 'phase_shift', 'temp_melt'],
+            prior_bounds={'temp_melt': (-1.5, 0.5)},
+            prior_centre={'temp_melt': -0.5}, n_workers=2, **kwargs)
+        assert ds3.attrs['calibrate_params'] == ['melt_f', 'phase_shift',
+                                                 'temp_melt']
+        assert ds3.temp_melt.min() >= -1.5 and ds3.temp_melt.max() <= 0.5
+        assert ds3.phase_shift.min() >= -3 and ds3.phase_shift.max() <= 3
+        assert ds3.temp_melt.std() > 0 and ds3.phase_shift.std() > 0
+        assert (ds3.status == 'ok').sum() > 20
+        idx, w = select_particles(ds3, n_resample=3, seed=0)
+        dh3 = dynamic_hydro_rerun(gdir, ds3, idx, w, ref_area_yr=1990)
+        assert np.all(dh3.status == 'ok')
+        assert_allclose(dh3.temp_melt, ds3.temp_melt.sel(particle=idx))
+        assert_allclose(dh3.phase_shift, ds3.phase_shift.sel(particle=idx))
+        assert_allclose(dh3.volume_km3,
+                        ds3.volume_km3.sel(particle=idx).isel(
+                            time=slice(10, None)))
         assert not [f for f in os.listdir(gdir.dir) if 'adapbs' in f]
 
         kwargs.update(obs_kw, state_year=2000)

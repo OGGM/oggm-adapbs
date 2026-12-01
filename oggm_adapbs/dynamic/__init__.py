@@ -57,9 +57,10 @@ misfit) can use steps 1 and 2 in the same way.
 Please cite the AdaPBS and MuSA papers (see :py:mod:`oggm_adapbs.adapbs`).
 """
 from oggm_adapbs.dynamic.run import (  # noqa: F401
-    LOG_MB_PARAMS, DYNAMIC_PARAMS, ALL_DYNAMIC_PARAMS, DIAGNOSTIC_VARIABLES,
-    SERIES_VARIABLES, MIN_ICE_THICK_FOR_AREA, HYDRO_VARIABLES,
-    RUNOFF_VARIABLES, ERA5_CORRECTED_GCM_URL, mb_param_values, period_years,
+    LOG_MB_PARAMS, DYNAMIC_PARAMS, CLIMATE_PARAMS, ALL_DYNAMIC_PARAMS,
+    DIAGNOSTIC_VARIABLES, SERIES_VARIABLES, MIN_ICE_THICK_FOR_AREA,
+    HYDRO_VARIABLES, RUNOFF_VARIABLES, ERA5_CORRECTED_GCM_URL,
+    mb_param_values, mb_settings, period_years,
     check_climate_period, historical_climate_end_year,
     process_era5_corrected_gcm, run_dynamic_particle, ParticlePool)
 from oggm_adapbs.dynamic.observations import (  # noqa: F401

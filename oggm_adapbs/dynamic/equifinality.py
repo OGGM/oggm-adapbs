@@ -51,7 +51,9 @@ def dynamic_prior(gdir, calibrate_params=DYNAMIC_PARAMS, *,
                   prcp_fac_range=2.,
                   temp_bias_range=3.,
                   glen_a_range=1.,
-                  initial_state_temp_range=2.):
+                  initial_state_temp_range=2.,
+                  phase_shift_range=3.,
+                  temp_melt_range=1.):
     """The default prior of :py:func:`dynamic_equifinality_adapbs`.
 
     The MB parameters as in :py:func:`oggm_adapbs.massbalance.mb_prior`
@@ -64,6 +66,10 @@ def dynamic_prior(gdir, calibrate_params=DYNAMIC_PARAMS, *,
       A * 10)
     - initial_state_temp_offset: centre 0, bounds +-
       initial_state_temp_range (K)
+    - only if they vary or are in ``prior_centre`` (otherwise the particles
+      keep the values of the settings): phase_shift, centre 0, bounds +-
+      phase_shift_range (K); temp_melt, centre the one of the settings,
+      bounds +- temp_melt_range (C)
 
     Parameters
     ----------
@@ -86,6 +92,10 @@ def dynamic_prior(gdir, calibrate_params=DYNAMIC_PARAMS, *,
         range of the log10_glen_a_factor bounds around the centre
     initial_state_temp_range : float
         range of the initial_state_temp_offset bounds around the centre (K)
+    phase_shift_range : float
+        range of the phase_shift bounds around the centre (K)
+    temp_melt_range : float
+        range of the temp_melt bounds around the centre (C)
 
     Returns
     -------
@@ -132,6 +142,15 @@ def dynamic_prior(gdir, calibrate_params=DYNAMIC_PARAMS, *,
     c = centre['initial_state_temp_offset']
     bounds['initial_state_temp_offset'] = (c - initial_state_temp_range,
                                            c + initial_state_temp_range)
+    # The CLIMATE_PARAMS: only if they vary or are given, so that the
+    # particles keep the values of the settings otherwise
+    climate_defaults = {'phase_shift': (0., phase_shift_range),
+                        'temp_melt': (float(gdir.settings['temp_melt']),
+                                      temp_melt_range)}
+    for p, (c, r) in climate_defaults.items():
+        if p in calibrate_params or p in prior_centre:
+            centre.setdefault(p, c)
+            bounds[p] = (centre[p] - r, centre[p] + r)
     for k, v in prior_bounds.items():
         if k not in MB_PARAMS:
             bounds[k] = v

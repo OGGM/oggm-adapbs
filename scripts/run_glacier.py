@@ -183,6 +183,50 @@ def wide_prior(gdir, args):
     return centre, bounds
 
 
+def progress_logger():
+    """Progress messages on stdout, with the time: those of this script
+    (the steps of the run) and those of oggm_adapbs (each AdaPBS iteration
+    with its Neff, the hydro rerun). OGGM's own messages stay at the level
+    of cfg.initialize."""
+    import logging
+    logger = logging.getLogger('oggm_adapbs')
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    if not any(getattr(h, 'run_glacier', False) for h in logger.handlers):
+        h = logging.StreamHandler(sys.stdout)
+        h.setFormatter(logging.Formatter('%(asctime)s  %(message)s',
+                                         '%Y-%m-%d %H:%M:%S'))
+        h.run_glacier = True
+        logger.addHandler(h)
+    return logging.getLogger('oggm_adapbs.run_glacier')
+
+
+def adapbs_summary(ds):
+    """Lines summarising an AdaPBS run: the runs by status, the final
+    Neff, and the weighted fit to each observation (in errors)."""
+    import numpy as np
+    status = ds['status'].values.astype(str)
+    n_ok = int((status == 'ok').sum())
+    n_rej = int((status == 'rejected').sum())
+    n_dis = int((status == 'disappeared').sum())
+    n_err = len(status) - n_ok - n_rej - n_dis
+    w = np.nan_to_num(ds['weight'].values)
+    neff = 1 / np.sum(w ** 2) if w.sum() > 0 else 0.
+    n_new = ds.attrs['n_particles']
+    lines = [f'{len(status)} runs in {ds.sizes["adapbs_iteration"]} '
+             f'iterations: {n_ok} ok, {n_rej} rejected (inverted volume), '
+             f'{n_dis} disappeared, {n_err} failed (errors)',
+             f'final Neff={neff:.1f} (Neff/Ne={neff / n_new:.3f}), '
+             f'log evidence={ds.attrs["log_evidence"]:.2f}']
+    pred = np.nan_to_num(ds['pred'].values)
+    for k, name in enumerate(ds['obs'].values):
+        m = float(np.sum(w * pred[:, k]) / w.sum())
+        o, e = float(ds['ref_obs'][k]), float(ds['ref_obs_err'][k])
+        lines.append(f'{name}: weighted mean {m:.4g}, observation {o:.4g} '
+                     f'+- {e:.3g} ({(m - o) / e:+.2f} errors)')
+    return lines
+
+
 def main(argv=None):
     args = parse_args(argv)
     from oggm import cfg
@@ -204,6 +248,8 @@ def main(argv=None):
     cfg.PATHS['working_dir'] = args.working_dir
     cfg.PARAMS['trapezoid_lambdas'] = args.trapezoid_lambdas
     warnings.filterwarnings('ignore', message='Store data not found')
+    say = progress_logger()
+    t_start = time.time()
     try:
         t0 = time.time()
         gdir = init_gdir(rgi_id, args)
@@ -211,6 +257,10 @@ def main(argv=None):
         params = list(DYNAMIC_PARAMS) + list(args.climate_params)
         if args.initial_state_years == 0:
             params.remove('initial_state_temp_offset')
+        say.info(f'=== {rgi_id}: AdaPBS, {len(params)} parameters '
+                 f'({", ".join(params)}), {args.n_particles} particles x up '
+                 f'to {args.max_iterations} iterations (stops at Neff/Ne '
+                 f'{args.neff_threshold:g}), {args.n_workers} processes')
         ds = dynamic_equifinality_adapbs(
             gdir, spinup_years=args.spinup_years,
             initial_state_years=args.initial_state_years,
@@ -229,6 +279,10 @@ def main(argv=None):
             neff_threshold=args.neff_threshold, seed=args.seed,
             n_workers=args.n_workers)
         ds.attrs['wall_time_s'] = time.time() - t0
+        say.info(f'=== AdaPBS done in {ds.attrs["wall_time_s"] / 60:.1f} '
+                 'min')
+        for line in adapbs_summary(ds):
+            say.info(f'    {line}')
         save_netcdf(ds, f'{out}_adapbs.nc')
         log.update(adapbs_runs=ds.sizes['particle'],
                    adapbs_iterations=ds.sizes['adapbs_iteration'],
@@ -240,10 +294,16 @@ def main(argv=None):
         idx, w = select_particles(ds, weight_fraction=args.weight_fraction)
         if not args.no_hydro:
             t0 = time.time()
+            say.info(f'=== Hydro rerun: {len(idx)} particles (holding '
+                     f'{args.weight_fraction:.1%} of the weight), catchment '
+                     f'area of {args.ref_area_yr}')
             dh = dynamic_hydro_rerun(gdir, ds, idx, w,
                                      ref_area_yr=args.ref_area_yr,
                                      n_workers=args.n_workers)
             dh.attrs['wall_time_s'] = time.time() - t0
+            say.info(f'=== Hydro rerun done in '
+                     f'{dh.attrs["wall_time_s"] / 60:.1f} min, '
+                     f'{int((dh.status != "ok").sum())} failed')
             save_netcdf(dh, f'{out}_hydro.nc')
             save_netcdf(runoff_metrics(dh), f'{out}_runoff_metrics.nc')
             log.update(hydro_runs=len(idx),
@@ -256,6 +316,8 @@ def main(argv=None):
         # after the end of the historical climate data
         for ssp in (args.ssps if args.gcm else []):
             t0 = time.time()
+            say.info(f'=== Projection {args.gcm} {ssp}: {len(idx)} particles '
+                     f'until {args.projection_end_year}')
             suffix = process_era5_corrected_gcm(gdir, args.gcm, ssp,
                                                 gcm_dir=args.gcm_dir)
             dp = dynamic_hydro_rerun(
@@ -271,13 +333,20 @@ def main(argv=None):
                 runs=len(idx), failed=int((dp.status != 'ok').sum()),
                 wall_time_s=dp.attrs['wall_time_s'])
             write_log()
+            say.info(f'=== Projection {args.gcm} {ssp} done in '
+                     f'{dp.attrs["wall_time_s"] / 60:.1f} min, '
+                     f'{int((dp.status != "ok").sum())} failed')
         log['status'] = 'ok'
     except Exception:
         log['status'] = 'error'
         log['error'] = traceback.format_exc()
         write_log()
+        say.error(f'=== {rgi_id}: FAILED after '
+                  f'{(time.time() - t_start) / 60:.1f} min (traceback below '
+                  f'and in {out}_log.json)')
         raise
     write_log()
+    say.info(f'=== {rgi_id}: done in {(time.time() - t_start) / 60:.1f} min')
 
 
 if __name__ == '__main__':  # needed: the particles run in new processes

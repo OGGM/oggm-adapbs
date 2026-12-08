@@ -16,7 +16,6 @@ from oggm_adapbs.dynamic import (DYNAMIC_PARAMS, CLIMATE_PARAMS,
                                  model_counterparts, dynamic_observations,
                                  dynamic_equifinality_adapbs,
                                  select_particles, dynamic_hydro_rerun,
-                                 runoff_metrics, runoff_signatures,
                                  save_netcdf)
 
 # The HISTALP test climate ends in December 2002: the test runs end in 2000
@@ -61,91 +60,6 @@ def test_save_netcdf(tmp_path):
         assert d.runoff.encoding['dtype'] == np.float32
         assert_allclose(d.runoff, ds.runoff, rtol=1e-6)
         assert list(d.status.values) == ['ok', 'ok']
-
-
-def test_runoff_metrics():
-    # Two particles, 3 years, a runoff of 1 Mt per month (2 in Jul-Sep for
-    # the second particle), half of it from melt on the glacier
-    monthly = np.ones((2, 3, 12)) * 1e9
-    monthly[1, :, 6:9] = 2e9
-    dh = xr.Dataset(coords={'particle': [3, 7], 'time': [2000, 2001, 2002],
-                            'month': np.arange(1, 13)})
-    dh['melt_f'] = ('particle', [4., 6.])
-    dh['weight'] = ('particle', [0.4, 0.6])
-    dh['runoff_monthly'] = (('particle', 'time', 'month'), monthly)
-    dh['runoff'] = dh['runoff_monthly'].sum('month')
-    dh['melt_on_glacier'] = dh['runoff'] / 2
-    dh.attrs['calibrate_params'] = ['melt_f']
-    m = runoff_metrics(dh, period=(2000, 2002))
-    assert_allclose(m['runoff'], [12, 15])
-    assert_allclose(m['summer_fraction'], [3 / 12, 6 / 15])
-    assert_allclose(m['peak_month'][1], 7)
-    assert_allclose(m['glacier_melt_share'], 0.5)
-    assert_allclose(m['weight'], [0.4, 0.6])
-    with pytest.raises(InvalidParamsError):
-        runoff_metrics(dh, period=(2000, 2010))
-
-
-def test_runoff_signatures():
-    # Three particles, 1980-2100 (the last year NaN, as in OGGM's output): a
-    # runoff peaking in 2041 at 10 Mt (a parabola), with an alternating
-    # +-1 Mt, the second one twice as large, the third one failed (NaN).
-    # The 11-year moving average of the alternating series is +1/11 in odd
-    # years, -1/11 in even years: the peak stays in 2041.
-    t = np.arange(1980, 2101)
-    base = 10 - 0.01 * (t - 2041) ** 2
-    noise = np.where(t % 2 == 0, 1., -1.)
-    runoff = np.stack([base + noise, 2 * (base + noise),
-                       np.full(len(t), np.nan)]) * 1e9
-    runoff[:, -1] = np.nan
-    dh = xr.Dataset(coords={'particle': [0, 5, 9], 'time': t})
-    dh['weight'] = ('particle', [0.5, 0.5, 0.])
-    dh['runoff'] = (('particle', 'time'), runoff)
-    dh['on_area'] = (('particle', 'time'), np.full(runoff.shape, 2e6))
-    dh['off_area'] = (('particle', 'time'), np.full(runoff.shape, 0.))
-    dh.attrs['ref_area_yr'] = 2000
-    m = runoff_signatures(dh)
-    assert m.attrs['period'] == '1980-2099'
-    # Peak water
-    assert_allclose(m.peak_water_year[:2], 2041)
-    assert_allclose(m.peak_water_magnitude[0], 10 - 0.1 + 1 / 11)
-    assert_allclose(m.peak_water_magnitude[1],
-                    2 * m.peak_water_magnitude[0])
-    # Above 90% of the peak: 0.01 * dt**2 < ~1 (the moving average of the
-    # parabola is lower by 0.1, of the noise ~+-0.09)
-    assert 15 <= m.peak_water_duration[0] <= 21
-    assert m.peak_water_duration[1] == m.peak_water_duration[0]
-    assert not m.peak_water_at_edge[:2].any()
-    # Reference magnitude 1980-2015
-    ref = runoff[:2, :36].mean(axis=1) * 1e-9
-    assert_allclose(m.reference_magnitude[:2], ref)
-    # Variability: the noise (std 1, slightly less after the moving average)
-    assert 0.9 < m.interannual_variability[0] < 1.1
-    assert_allclose(m.interannual_variability[1],
-                    2 * m.interannual_variability[0])
-    # The failed run: NaN
-    for v in ['reference_magnitude', 'peak_water_year',
-              'peak_water_magnitude', 'peak_water_duration',
-              'interannual_variability']:
-        assert np.isnan(m[v][2])
-    assert not m.peak_water_at_edge[2]
-    assert_allclose(m.weight, dh.weight)
-
-    # Per area: mm yr-1 (2 km2 catchment: 1 Mt = 500 mm)
-    ma = runoff_signatures(dh, per_area=True)
-    assert_allclose(ma.reference_magnitude[:2],
-                    m.reference_magnitude[:2] * 500)
-    assert ma.reference_magnitude.attrs['units'] == 'mm yr-1'
-
-    # Another period: the peak is before it (already passed)
-    m2 = runoff_signatures(dh, period=(2060, 2100), window=5)
-    assert_allclose(m2.peak_water_year[:2], 2062)
-    assert m2.peak_water_at_edge[:2].all()
-    with pytest.raises(InvalidParamsError):
-        runoff_signatures(dh, period=(1950, 2000))
-    with pytest.raises(InvalidParamsError):
-        runoff_signatures(dh, window=10)
-
 
 class TestDynamic:
 
@@ -524,10 +438,7 @@ class TestDynamic:
                         ds.volume_km3.sel(particle=idx).isel(time=slice(10,
                                                                         None)))
         assert_allclose(dh.melt_f, ds.melt_f.sel(particle=idx))
-        m = runoff_metrics(dh, period=(1985, 2000))
-        assert np.all(m.runoff > 0)
-        assert np.all((m.glacier_melt_share > 0) &
-                      (m.glacier_melt_share < 1))
+
         assert not [f for f in os.listdir(gdir.dir) if 'adapbs' in f]
 
         # Same with a pool of processes, fewer parameters, and the volume

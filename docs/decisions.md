@@ -108,6 +108,13 @@ section. Open questions are at the bottom.
   thickness, Glen's A is barely constrained): a result, not a failure. If an 
   empty list is given e.g. `--observations`, or `obs_names=[]`, then this will 
   return an error.
+- **Removal of hydrological signature calculation** (Dec 8): Removed (moved to 
+  archive folder) the file `dynamic/metrics.py` to avoid duplication across the 
+  two code bases and to keep this repository as generic as possible. Run with hydro 
+  is still calculated and will be used to calculate the hydrological signatures.
+
+## Tutorials
+- **Archival/removal**: Removed (archived) the `geodetic_equifinality.ipynb` and `wgms_static_calibration.ipynb` since this is out of the scope for the current work. This can be added later/ something similar if required.
 
 ## Running on a cluster
 

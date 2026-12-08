@@ -17,13 +17,9 @@ It writes, in the output directory:
 - ``<rgi_id>_hydro.nc``: the plausible runs rerun with OGGM's hydrological
   output (:py:func:`oggm_adapbs.dynamic.dynamic_hydro_rerun`), unless
   ``--no-hydro``;
-- ``<rgi_id>_runoff_metrics.nc``: the runoff metrics of these runs
-  (:py:func:`oggm_adapbs.dynamic.runoff_metrics`);
 - with ``--gcm``, for each scenario of ``--ssps``:
   ``<rgi_id>_hydro_<gcm>_<ssp>.nc``, the same plausible runs projected with
-  the climate of a GCM of GlacierMIP4 (bias-corrected to ERA5) until 2100,
-  and ``<rgi_id>_runoff_signatures_<gcm>_<ssp>.nc``, their peak water and
-  other signatures (:py:func:`oggm_adapbs.dynamic.runoff_signatures`);
+  the climate of a GCM of GlacierMIP4 (bias-corrected to ERA5) until 2100.
 - ``<rgi_id>_log.json``: settings, run times and the status of each step.
 """
 import argparse
@@ -238,7 +234,6 @@ def main(argv=None):
     from oggm_adapbs.dynamic import (DYNAMIC_PARAMS,
                                      dynamic_equifinality_adapbs,
                                      select_particles, dynamic_hydro_rerun,
-                                     runoff_metrics, runoff_signatures,
                                      process_era5_corrected_gcm, save_netcdf)
     rgi_id = args.rgi_id
     os.makedirs(args.output_dir, exist_ok=True)
@@ -311,7 +306,7 @@ def main(argv=None):
                      f'{dh.attrs["wall_time_s"] / 60:.1f} min, '
                      f'{int((dh.status != "ok").sum())} failed')
             save_netcdf(dh, f'{out}_hydro.nc')
-            save_netcdf(runoff_metrics(dh), f'{out}_runoff_metrics.nc')
+
             log.update(hydro_runs=len(idx),
                        hydro_failed=int((dh.status != 'ok').sum()),
                        hydro_wall_time_s=dh.attrs['wall_time_s'],
@@ -333,8 +328,7 @@ def main(argv=None):
                 n_workers=args.n_workers)
             dp.attrs['wall_time_s'] = time.time() - t0
             save_netcdf(dp, f'{out}_hydro_{args.gcm}_{ssp}.nc')
-            save_netcdf(runoff_signatures(dp),
-                        f'{out}_runoff_signatures_{args.gcm}_{ssp}.nc')
+
             log[f'projection_{args.gcm}_{ssp}'] = dict(
                 runs=len(idx), failed=int((dp.status != 'ok').sum()),
                 wall_time_s=dp.attrs['wall_time_s'])

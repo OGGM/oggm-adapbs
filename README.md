@@ -72,10 +72,7 @@ or, for development, clone this repository and run `pip install -e .`
   2. Compute numbers from the runs: `dynamic.observations` reads the
      observations and their errors (geodetic MB, RGI area, IceBoost mean
      thickness or volume: `dynamic_observations`) and computes the model's
-     value of each of them for a run (`model_counterparts`);
-     `dynamic.metrics` computes metrics which need no observations, for
-     sensitivity analyses (`runoff_metrics`, and `runoff_signatures`: peak
-     water and other signatures of Aguayo et al., 2024).
+     value of each of them for a run (`model_counterparts`).
   3. `dynamic.equifinality`: AdaPBS with steps 1 and 2 as forward model
      (`dynamic_equifinality_adapbs`), then the choice of the plausible runs
      (`select_particles`) and their rerun with the hydrological output

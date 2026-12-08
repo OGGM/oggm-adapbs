@@ -15,8 +15,7 @@ This puts the other modules together:
 This is :py:func:`dynamic_equifinality_adapbs`. Its output keeps all the runs
 and their weights. Then :py:func:`select_particles` chooses the plausible
 runs, and :py:func:`dynamic_hydro_rerun` runs them again with OGGM's
-hydrological output, for the metrics of
-:py:mod:`oggm_adapbs.dynamic.metrics`.
+hydrological output.
 
 Please cite the AdaPBS and MuSA papers (see :py:mod:`oggm_adapbs.adapbs`).
 """

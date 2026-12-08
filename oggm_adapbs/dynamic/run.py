@@ -2,8 +2,7 @@
 
 This module knows nothing about observations or AdaPBS: it runs OGGM for a
 given set of parameters and returns what the glacier did. The comparison with
-observations is in :py:mod:`oggm_adapbs.dynamic.observations`, the metrics
-in :py:mod:`oggm_adapbs.dynamic.metrics`, and AdaPBS in
+observations is in :py:mod:`oggm_adapbs.dynamic.observations`, and AdaPBS in
 :py:mod:`oggm_adapbs.dynamic.equifinality`.
 
 One run (:py:func:`run_dynamic_particle`) does OGGM's usual three steps, with

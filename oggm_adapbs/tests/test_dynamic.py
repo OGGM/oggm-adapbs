@@ -8,15 +8,14 @@ from numpy.testing import assert_allclose
 
 from oggm import cfg
 from oggm.exceptions import InvalidParamsError
-from oggm_adapbs.dynamic import (DYNAMIC_PARAMS, dynamic_prior,
-                                 mb_param_values,
+from oggm_adapbs.dynamic import (DYNAMIC_PARAMS, CLIMATE_PARAMS,
+                                 dynamic_prior, mb_param_values, mb_settings,
                                  terminus_step_km2, area_error_km2,
                                  run_dynamic_particle, ParticlePool,
                                  RUNOFF_VARIABLES,
                                  model_counterparts, dynamic_observations,
                                  dynamic_equifinality_adapbs,
                                  select_particles, dynamic_hydro_rerun,
-                                 runoff_metrics, runoff_signatures,
                                  save_netcdf)
 
 # The HISTALP test climate ends in December 2002: the test runs end in 2000
@@ -62,91 +61,6 @@ def test_save_netcdf(tmp_path):
         assert_allclose(d.runoff, ds.runoff, rtol=1e-6)
         assert list(d.status.values) == ['ok', 'ok']
 
-
-def test_runoff_metrics():
-    # Two particles, 3 years, a runoff of 1 Mt per month (2 in Jul-Sep for
-    # the second particle), half of it from melt on the glacier
-    monthly = np.ones((2, 3, 12)) * 1e9
-    monthly[1, :, 6:9] = 2e9
-    dh = xr.Dataset(coords={'particle': [3, 7], 'time': [2000, 2001, 2002],
-                            'month': np.arange(1, 13)})
-    dh['melt_f'] = ('particle', [4., 6.])
-    dh['weight'] = ('particle', [0.4, 0.6])
-    dh['runoff_monthly'] = (('particle', 'time', 'month'), monthly)
-    dh['runoff'] = dh['runoff_monthly'].sum('month')
-    dh['melt_on_glacier'] = dh['runoff'] / 2
-    dh.attrs['calibrate_params'] = ['melt_f']
-    m = runoff_metrics(dh, period=(2000, 2002))
-    assert_allclose(m['runoff'], [12, 15])
-    assert_allclose(m['summer_fraction'], [3 / 12, 6 / 15])
-    assert_allclose(m['peak_month'][1], 7)
-    assert_allclose(m['glacier_melt_share'], 0.5)
-    assert_allclose(m['weight'], [0.4, 0.6])
-    with pytest.raises(InvalidParamsError):
-        runoff_metrics(dh, period=(2000, 2010))
-
-
-def test_runoff_signatures():
-    # Three particles, 1980-2100 (the last year NaN, as in OGGM's output): a
-    # runoff peaking in 2041 at 10 Mt (a parabola), with an alternating
-    # +-1 Mt, the second one twice as large, the third one failed (NaN).
-    # The 11-year moving average of the alternating series is +1/11 in odd
-    # years, -1/11 in even years: the peak stays in 2041.
-    t = np.arange(1980, 2101)
-    base = 10 - 0.01 * (t - 2041) ** 2
-    noise = np.where(t % 2 == 0, 1., -1.)
-    runoff = np.stack([base + noise, 2 * (base + noise),
-                       np.full(len(t), np.nan)]) * 1e9
-    runoff[:, -1] = np.nan
-    dh = xr.Dataset(coords={'particle': [0, 5, 9], 'time': t})
-    dh['weight'] = ('particle', [0.5, 0.5, 0.])
-    dh['runoff'] = (('particle', 'time'), runoff)
-    dh['on_area'] = (('particle', 'time'), np.full(runoff.shape, 2e6))
-    dh['off_area'] = (('particle', 'time'), np.full(runoff.shape, 0.))
-    dh.attrs['ref_area_yr'] = 2000
-    m = runoff_signatures(dh)
-    assert m.attrs['period'] == '1980-2099'
-    # Peak water
-    assert_allclose(m.peak_water_year[:2], 2041)
-    assert_allclose(m.peak_water_magnitude[0], 10 - 0.1 + 1 / 11)
-    assert_allclose(m.peak_water_magnitude[1],
-                    2 * m.peak_water_magnitude[0])
-    # Above 90% of the peak: 0.01 * dt**2 < ~1 (the moving average of the
-    # parabola is lower by 0.1, of the noise ~+-0.09)
-    assert 15 <= m.peak_water_duration[0] <= 21
-    assert m.peak_water_duration[1] == m.peak_water_duration[0]
-    assert not m.peak_water_at_edge[:2].any()
-    # Reference magnitude 1980-2015
-    ref = runoff[:2, :36].mean(axis=1) * 1e-9
-    assert_allclose(m.reference_magnitude[:2], ref)
-    # Variability: the noise (std 1, slightly less after the moving average)
-    assert 0.9 < m.interannual_variability[0] < 1.1
-    assert_allclose(m.interannual_variability[1],
-                    2 * m.interannual_variability[0])
-    # The failed run: NaN
-    for v in ['reference_magnitude', 'peak_water_year',
-              'peak_water_magnitude', 'peak_water_duration',
-              'interannual_variability']:
-        assert np.isnan(m[v][2])
-    assert not m.peak_water_at_edge[2]
-    assert_allclose(m.weight, dh.weight)
-
-    # Per area: mm yr-1 (2 km2 catchment: 1 Mt = 500 mm)
-    ma = runoff_signatures(dh, per_area=True)
-    assert_allclose(ma.reference_magnitude[:2],
-                    m.reference_magnitude[:2] * 500)
-    assert ma.reference_magnitude.attrs['units'] == 'mm yr-1'
-
-    # Another period: the peak is before it (already passed)
-    m2 = runoff_signatures(dh, period=(2060, 2100), window=5)
-    assert_allclose(m2.peak_water_year[:2], 2062)
-    assert m2.peak_water_at_edge[:2].all()
-    with pytest.raises(InvalidParamsError):
-        runoff_signatures(dh, period=(1950, 2000))
-    with pytest.raises(InvalidParamsError):
-        runoff_signatures(dh, window=10)
-
-
 class TestDynamic:
 
     def test_dynamic_prior(self, hef_gdir):
@@ -183,6 +97,22 @@ class TestDynamic:
         with pytest.raises(InvalidParamsError):
             dynamic_prior(hef_gdir, prior_bounds={
                 'initial_state_temp_offset': (1, 2)})
+
+        # The CLIMATE_PARAMS: not in the default prior (the particles keep
+        # the values of the settings)
+        prior = dynamic_prior(hef_gdir)
+        for p in CLIMATE_PARAMS:
+            assert p not in prior['centre']
+        prior = dynamic_prior(hef_gdir, list(DYNAMIC_PARAMS) +
+                              list(CLIMATE_PARAMS),
+                              prior_bounds={'temp_melt': (-1.5, 0.5)},
+                              prior_centre={'temp_melt': -0.5})
+        assert_allclose(prior['x_centre'][-2:], [0, -0.5])
+        assert_allclose(prior['x_min'][-2:], [-3, -1.5])
+        assert_allclose(prior['x_max'][-2:], [3, 0.5])
+        prior = dynamic_prior(hef_gdir, ['temp_melt'])
+        assert_allclose(prior['x_centre'], hef_gdir.settings['temp_melt'])
+        assert_allclose(prior['x_max'] - prior['x_min'], 2)
 
     def test_area_error(self, hef_gdir):
         fls = hef_gdir.read_store('model_flowlines')
@@ -277,6 +207,40 @@ class TestDynamic:
         c = model_counterparts(dis, rgi_area_m2=gdir.rgi_area_m2,
                                **OBS_KWARGS)
         assert np.all(np.isnan(list(c.values())))
+        assert not [f for f in os.listdir(gdir.dir) if '_test_' in f]
+
+    def test_run_dynamic_particle_climate_params(self, hef_gdir):
+        gdir = hef_gdir
+        glen_a_ref = cfg.PARAMS['inversion_glen_a']
+        s = gdir.settings
+        # The particle's settings
+        p = _params(gdir, phase_shift=1., temp_melt=0.)
+        data = mb_settings(gdir, p)
+        assert_allclose(data['temp_all_solid'], s['temp_all_solid'] + 1)
+        assert_allclose(data['temp_all_liq'], s['temp_all_liq'] + 1)
+        assert data['temp_melt'] == 0.
+        assert 'temp_melt' not in mb_settings(gdir, _params(gdir))
+
+        def run(name, **kw):
+            out = run_dynamic_particle(gdir, _params(gdir, **kw),
+                                       f'_test_{name}', glen_a_ref=glen_a_ref,
+                                       **RUN_KWARGS)
+            assert out['status'] == 'ok'
+            return out
+
+        ref = run('cref')
+        # The values of the settings: the same glacier as without them
+        same = run('csame', phase_shift=0., temp_melt=s['temp_melt'])
+        assert_allclose(same['volume_m3'], ref['volume_m3'])
+        # More snow (higher rain/snow thresholds) or less melt (higher melt
+        # threshold): a larger glacier at the end of the run
+        snow = run('csnow', phase_shift=1.)
+        cold = run('cmelt', temp_melt=s['temp_melt'] + 1)
+        assert snow['volume_m3'][-1] > ref['volume_m3'][-1]
+        assert cold['volume_m3'][-1] > ref['volume_m3'][-1]
+        # Only the particle's settings change
+        assert gdir.settings['temp_melt'] == s['temp_melt']
+        assert gdir.settings_filesuffix == ''
         assert not [f for f in os.listdir(gdir.dir) if '_test_' in f]
 
     def test_run_dynamic_particle_hydro(self, hef_gdir):
@@ -397,6 +361,41 @@ class TestDynamic:
         with pytest.raises(InvalidParamsError):
             dynamic_observations(gdir, volume_target='mass', **kw)
 
+        # A choice of observations, in the given order ('mb' is 'dmdtda')
+        full = dynamic_observations(gdir, **kw)
+        obs = dynamic_observations(gdir, obs_names=['thickness', 'mb'], **kw)
+        assert obs.names == ['thickness', 'dmdtda']
+        assert_allclose(obs.values, full.values[[2, 0]])
+        assert_allclose(obs.errors, full.errors[[2, 0]])
+        assert_allclose(obs.volume_bounds(5), (0, 1.2))
+        assert 'area_err' not in obs.settings
+        # Only the data of the chosen observations are read: no IceBoost
+        # table without thickness or volume
+        kw_nov = {k: v for k, v in kw.items()
+                  if k not in ('ref_volume', 'ref_volume_err')}
+        obs = dynamic_observations(gdir, obs_names=['mb'],
+                                   volume_file_path='/nonexistent.parquet',
+                                   **kw_nov)
+        assert obs.names == ['dmdtda']
+        assert_allclose(obs.values, [-700])
+        assert_allclose(obs.errors, [100])
+        assert obs.volume_bounds(5) is None
+        assert set(obs.settings) == {'mb_err_factor'}
+        obs = dynamic_observations(gdir, obs_names='area', **kw_nov)
+        assert obs.names == ['area']
+        assert_allclose(obs.errors, full.errors[[1]])
+        assert obs.volume_bounds(5) is None
+        # Invalid choices, and an observation without a positive error
+        for names in [[], ['mass'], ['thickness', 'volume']]:
+            with pytest.raises(InvalidParamsError):
+                dynamic_observations(gdir, obs_names=names, **kw)
+        with pytest.raises(InvalidParamsError):
+            dynamic_observations(gdir, obs_names=['mb'],
+                                 **{**kw, 'ref_mb_err': 0})
+        with pytest.raises(InvalidParamsError):
+            dynamic_observations(gdir, obs_names=['mb'],
+                                 **{**kw, 'mb_err_factor': np.nan})
+
     @pytest.mark.slow
     def test_dynamic_equifinality_adapbs(self, hef_gdir):
         gdir = hef_gdir
@@ -439,10 +438,7 @@ class TestDynamic:
                         ds.volume_km3.sel(particle=idx).isel(time=slice(10,
                                                                         None)))
         assert_allclose(dh.melt_f, ds.melt_f.sel(particle=idx))
-        m = runoff_metrics(dh, period=(1985, 2000))
-        assert np.all(m.runoff > 0)
-        assert np.all((m.glacier_melt_share > 0) &
-                      (m.glacier_melt_share < 1))
+
         assert not [f for f in os.listdir(gdir.dir) if 'adapbs' in f]
 
         # Same with a pool of processes, fewer parameters, and the volume
@@ -467,7 +463,42 @@ class TestDynamic:
         assert (ds2.status == 'ok').sum() > 20
         assert not [f for f in os.listdir(gdir.dir) if 'adapbs' in f]
 
+        # The CLIMATE_PARAMS vary too (in a pool of processes), and their
+        # values go to the hydro rerun
+        ds3 = dynamic_equifinality_adapbs(
+            gdir, observations=obs,
+            calibrate_params=['melt_f', 'phase_shift', 'temp_melt'],
+            prior_bounds={'temp_melt': (-1.5, 0.5)},
+            prior_centre={'temp_melt': -0.5}, n_workers=2, **kwargs)
+        assert ds3.attrs['calibrate_params'] == ['melt_f', 'phase_shift',
+                                                 'temp_melt']
+        assert ds3.temp_melt.min() >= -1.5 and ds3.temp_melt.max() <= 0.5
+        assert ds3.phase_shift.min() >= -3 and ds3.phase_shift.max() <= 3
+        assert ds3.temp_melt.std() > 0 and ds3.phase_shift.std() > 0
+        assert (ds3.status == 'ok').sum() > 20
+        idx, w = select_particles(ds3, n_resample=3, seed=0)
+        dh3 = dynamic_hydro_rerun(gdir, ds3, idx, w, ref_area_yr=1990)
+        assert np.all(dh3.status == 'ok')
+        assert_allclose(dh3.temp_melt, ds3.temp_melt.sel(particle=idx))
+        assert_allclose(dh3.phase_shift, ds3.phase_shift.sel(particle=idx))
+        assert_allclose(dh3.volume_km3,
+                        ds3.volume_km3.sel(particle=idx).isel(
+                            time=slice(10, None)))
+        assert not [f for f in os.listdir(gdir.dir) if 'adapbs' in f]
+
         kwargs.update(obs_kw, state_year=2000)
+        # Only the MB: no early rejection (no volume observation)
+        ds4 = dynamic_equifinality_adapbs(
+            gdir, obs_names=['mb'], calibrate_params=['melt_f', 'prcp_fac'],
+            **kwargs)
+        assert list(ds4.obs.values) == ['dmdtda']
+        assert_allclose(ds4.ref_obs, [-700])
+        assert ds4.pred.shape[-1] == 1
+        assert np.isnan(ds4.attrs['reject_sigma'])
+        assert not (ds4.status == 'rejected').any()
+        assert (ds4.status == 'ok').sum() > 20
+        assert_allclose(ds4.weight.sum(), 1)
+
         with pytest.raises(InvalidParamsError):
             dynamic_equifinality_adapbs(gdir,
                                         **{**kwargs, 'initial_state_years': 0})

@@ -93,6 +93,28 @@ section. Open questions are at the bottom.
 - **Projections** (Nov 23): the GCMs of GlacierMIP4 bias-corrected to ERA5
   (quantile delta mapping, 1980-2019), used without further correction from
   the end of the ERA5 data (January 2026), as in OGGM's GlacierMIP4 runs.
+- **phase_shift and temp_melt, optional** (Dec 1): two more MB parameters
+  which can vary, for the uncertainty of the rain/snow partitioning and of
+  the melt threshold. phase_shift (K) shifts both rain/snow thresholds;
+  temp_melt replaces the melt threshold. Like the other MB parameters, they go to the particle's own
+  settings file. Not varied by default, and not written at all unless they
+  vary, so earlier runs and saved files are unchanged.
+- **A choice of observations** (Dec 1): any combination of the geodetic MB,
+  the area and the mean thickness or volume (`obs_names`, in the script
+  `--observations`), each with its error; at least one. Default: all three, as
+  before. Only the chosen data are read (a glacier without IceBoost can run
+  on the MB and the area), and without a volume observation there is no early
+  rejection. Fewer observations widen the plausible runs (e.g. without the
+  thickness, Glen's A is barely constrained): a result, not a failure. If an 
+  empty list is given e.g. `--observations`, or `obs_names=[]`, then this will 
+  return an error.
+- **Removal of hydrological signature calculation** (Dec 8): Removed (moved to 
+  archive folder) the file `dynamic/metrics.py` to avoid duplication across the 
+  two code bases and to keep this repository as generic as possible. Run with hydro 
+  is still calculated and will be used to calculate the hydrological signatures.
+
+## Tutorials
+- **Archival/removal**: Removed (archived) the `geodetic_equifinality.ipynb` and `wgms_static_calibration.ipynb` since this is out of the scope for the current work. This can be added later/ something similar if required.
 
 ## Running on a cluster
 

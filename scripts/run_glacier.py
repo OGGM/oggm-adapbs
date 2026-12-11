@@ -17,13 +17,9 @@ It writes, in the output directory:
 - ``<rgi_id>_hydro.nc``: the plausible runs rerun with OGGM's hydrological
   output (:py:func:`oggm_adapbs.dynamic.dynamic_hydro_rerun`), unless
   ``--no-hydro``;
-- ``<rgi_id>_runoff_metrics.nc``: the runoff metrics of these runs
-  (:py:func:`oggm_adapbs.dynamic.runoff_metrics`);
 - with ``--gcm``, for each scenario of ``--ssps``:
   ``<rgi_id>_hydro_<gcm>_<ssp>.nc``, the same plausible runs projected with
-  the climate of a GCM of GlacierMIP4 (bias-corrected to ERA5) until 2100,
-  and ``<rgi_id>_runoff_signatures_<gcm>_<ssp>.nc``, their peak water and
-  other signatures (:py:func:`oggm_adapbs.dynamic.runoff_signatures`);
+  the climate of a GCM of GlacierMIP4 (bias-corrected to ERA5) until 2100.
 - ``<rgi_id>_log.json``: settings, run times and the status of each step.
 """
 import argparse
@@ -65,16 +61,32 @@ def parse_args(argv=None):
                    help='historical run before the RGI date (years)')
     p.add_argument('--initial-state-years', type=int, default=20,
                    help='initial state period (0: none)')
-    # Observation errors
+    # Observations and their errors
+    # (a new observation: add it to dynamic.observations and here)
+    p.add_argument('--observations', nargs='+',
+                   default=['mb', 'area', 'thickness'],
+                   choices=['mb', 'area', 'thickness', 'volume'],
+                   help='the observations AdaPBS compares the runs with, any '
+                        'combination of: the geodetic MB, the RGI area, and '
+                        'the IceBoost mean thickness or volume (the same '
+                        'data, so not both). Each comes with its error '
+                        '(options below)')
     p.add_argument('--mb-err-factor', type=float, default=0.2,
                    help='factor on the geodetic MB error')
+    p.add_argument('--area-err', type=float, default=0.05,
+                   help='error of the RGI area, relative (the error also '
+                        'has a term for the terminus grid point, see '
+                        '--area-k)')
+    p.add_argument('--area-k', type=float, default=0.25,
+                   help='weight of the squared terminus step in the area '
+                        'variance (0.25: half a grid point)')
     p.add_argument('--volume-rel-err', type=float, default=0.2,
-                   help='error of the mean thickness, relative, the same '
-                        'for all glaciers')
+                   help='error of the mean thickness (or volume), '
+                        'relative, the same for all glaciers')
     p.add_argument('--volume-err-factor', type=float, default=None,
                    help='instead of --volume-rel-err: the error of the mean '
-                        'thickness is this factor times the relative '
-                        'IceBoost error of the glacier')
+                        'thickness (or volume) is this factor times the '
+                        'relative IceBoost error of the glacier')
     # Prior: wide, nearly uniform (logit-normal centred mid-range)
     p.add_argument('--prior-sd', type=float, default=1.4)
     p.add_argument('--temp-bias-range', type=float, default=10,
@@ -87,9 +99,22 @@ def parse_args(argv=None):
                    help='initial state offset, lower bound (K)')
     p.add_argument('--offset-max', type=float, default=2,
                    help='initial state offset, upper bound (K)')
+    p.add_argument('--climate-params', nargs='*', default=[],
+                   choices=['phase_shift', 'temp_melt'],
+                   help='also vary these MB parameters (default: none, the '
+                        'values of the settings)')
+    p.add_argument('--phase-shift-min', type=float, default=-3,
+                   help='shift of the rain/snow thresholds, lower bound (K)')
+    p.add_argument('--phase-shift-max', type=float, default=3)
+    p.add_argument('--temp-melt-min', type=float, default=-1.5,
+                   help='melt threshold temperature, lower bound (C)')
+    p.add_argument('--temp-melt-max', type=float, default=0.5)
     # AdaPBS
     p.add_argument('--n-particles', type=int, default=500)
     p.add_argument('--max-iterations', type=int, default=20)
+    p.add_argument('--neff-threshold', type=float, default=0.3,
+                   help='AdaPBS adapts while Neff / n-particles is below '
+                        'this')
     p.add_argument('--seed', type=int, default=0)
     # Hydro rerun
     p.add_argument('--no-hydro', action='store_true',
@@ -135,7 +160,8 @@ def wide_prior(gdir, args):
     bounds for melt_f, prcp_fac between prcp_fac_min and prcp_fac_max (both
     in log10), the informed temp_bias +- temp_bias_range, A from 0.1 to 10
     times the default, the initial state offset between offset_min and
-    offset_max. The centres are mid-range."""
+    offset_max, and the --climate-params which vary between their min and
+    max. The centres are mid-range."""
     import numpy as np
     from oggm_adapbs.dynamic import dynamic_prior
     tb = dynamic_prior(gdir, temp_bias_file_path=args.temp_bias_file
@@ -150,8 +176,56 @@ def wide_prior(gdir, args):
               'log10_glen_a_factor': (-args.glen_a_range, args.glen_a_range),
               'initial_state_temp_offset': (args.offset_min,
                                             args.offset_max)}
-    centre = {p: (lo + hi) / 2 for p, (lo, hi) in bounds.items()}
+    # Only the ones which vary: the others keep the values of the settings
+    climate = {'phase_shift': (args.phase_shift_min, args.phase_shift_max),
+               'temp_melt': (args.temp_melt_min, args.temp_melt_max)}
+    bounds.update({p: climate[p] for p in args.climate_params})
+    centre ={p: (lo + hi) / 2 for p, (lo, hi) in bounds.items()}
     return centre, bounds
+
+
+def progress_logger():
+    """Progress messages on stdout, with the time: those of this script
+    (the steps of the run) and those of oggm_adapbs (each AdaPBS iteration
+    with its Neff, the hydro rerun). OGGM's own messages stay at the level
+    of cfg.initialize."""
+    import logging
+    logger = logging.getLogger('oggm_adapbs')
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    if not any(getattr(h, 'run_glacier', False) for h in logger.handlers):
+        h = logging.StreamHandler(sys.stdout)
+        h.setFormatter(logging.Formatter('%(asctime)s  %(message)s',
+                                         '%Y-%m-%d %H:%M:%S'))
+        h.run_glacier = True
+        logger.addHandler(h)
+    return logging.getLogger('oggm_adapbs.run_glacier')
+
+
+def adapbs_summary(ds):
+    """Lines summarising an AdaPBS run: the runs by status, the final
+    Neff, and the weighted fit to each observation (in errors)."""
+    import numpy as np
+    status = ds['status'].values.astype(str)
+    n_ok = int((status == 'ok').sum())
+    n_rej = int((status == 'rejected').sum())
+    n_dis = int((status == 'disappeared').sum())
+    n_err = len(status) - n_ok - n_rej - n_dis
+    w = np.nan_to_num(ds['weight'].values)
+    neff = 1 / np.sum(w ** 2) if w.sum() > 0 else 0.
+    n_new = ds.attrs['n_particles']
+    lines = [f'{len(status)} runs in {ds.sizes["adapbs_iteration"]} '
+             f'iterations: {n_ok} ok, {n_rej} rejected (inverted volume), '
+             f'{n_dis} disappeared, {n_err} failed (errors)',
+             f'final Neff={neff:.1f} (Neff/Ne={neff / n_new:.3f}), '
+             f'log evidence={ds.attrs["log_evidence"]:.2f}']
+    pred = np.nan_to_num(ds['pred'].values)
+    for k, name in enumerate(ds['obs'].values):
+        m = float(np.sum(w * pred[:, k]) / w.sum())
+        o, e = float(ds['ref_obs'][k]), float(ds['ref_obs_err'][k])
+        lines.append(f'{name}: weighted mean {m:.4g}, observation {o:.4g} '
+                     f'+- {e:.3g} ({(m - o) / e:+.2f} errors)')
+    return lines
 
 
 def main(argv=None):
@@ -160,7 +234,6 @@ def main(argv=None):
     from oggm_adapbs.dynamic import (DYNAMIC_PARAMS,
                                      dynamic_equifinality_adapbs,
                                      select_particles, dynamic_hydro_rerun,
-                                     runoff_metrics, runoff_signatures,
                                      process_era5_corrected_gcm, save_netcdf)
     rgi_id = args.rgi_id
     os.makedirs(args.output_dir, exist_ok=True)
@@ -175,17 +248,26 @@ def main(argv=None):
     cfg.PATHS['working_dir'] = args.working_dir
     cfg.PARAMS['trapezoid_lambdas'] = args.trapezoid_lambdas
     warnings.filterwarnings('ignore', message='Store data not found')
+    say = progress_logger()
+    t_start = time.time()
     try:
         t0 = time.time()
         gdir = init_gdir(rgi_id, args)
         centre, bounds = wide_prior(gdir, args)
-        params = list(DYNAMIC_PARAMS)
+        params = list(DYNAMIC_PARAMS) + list(args.climate_params)
         if args.initial_state_years == 0:
             params.remove('initial_state_temp_offset')
+        say.info(f'=== {rgi_id}: AdaPBS, {len(params)} parameters '
+                 f'({", ".join(params)}), {args.n_particles} particles x up '
+                 f'to {args.max_iterations} iterations (stops at Neff/Ne '
+                 f'{args.neff_threshold:g}), {args.n_workers} processes, '
+                 f'observations: {", ".join(args.observations)}')
         ds = dynamic_equifinality_adapbs(
             gdir, spinup_years=args.spinup_years,
             initial_state_years=args.initial_state_years,
             mb_err_factor=args.mb_err_factor,
+            area_err=args.area_err, area_k=args.area_k,
+            obs_names=args.observations,
             volume_rel_err=(args.volume_rel_err
                             if args.volume_err_factor is None else None),
             volume_err_factor=(1. if args.volume_err_factor is None
@@ -194,9 +276,14 @@ def main(argv=None):
             prior_bounds=bounds, prior_sd=args.prior_sd,
             temp_bias_file_path=args.temp_bias_file,
             n_particles=args.n_particles,
-            max_iterations=args.max_iterations, seed=args.seed,
+            max_iterations=args.max_iterations,
+            neff_threshold=args.neff_threshold, seed=args.seed,
             n_workers=args.n_workers)
         ds.attrs['wall_time_s'] = time.time() - t0
+        say.info(f'=== AdaPBS done in {ds.attrs["wall_time_s"] / 60:.1f} '
+                 'min')
+        for line in adapbs_summary(ds):
+            say.info(f'    {line}')
         save_netcdf(ds, f'{out}_adapbs.nc')
         log.update(adapbs_runs=ds.sizes['particle'],
                    adapbs_iterations=ds.sizes['adapbs_iteration'],
@@ -208,12 +295,18 @@ def main(argv=None):
         idx, w = select_particles(ds, weight_fraction=args.weight_fraction)
         if not args.no_hydro:
             t0 = time.time()
+            say.info(f'=== Hydro rerun: {len(idx)} particles (holding '
+                     f'{args.weight_fraction:.1%} of the weight), catchment '
+                     f'area of {args.ref_area_yr}')
             dh = dynamic_hydro_rerun(gdir, ds, idx, w,
                                      ref_area_yr=args.ref_area_yr,
                                      n_workers=args.n_workers)
             dh.attrs['wall_time_s'] = time.time() - t0
+            say.info(f'=== Hydro rerun done in '
+                     f'{dh.attrs["wall_time_s"] / 60:.1f} min, '
+                     f'{int((dh.status != "ok").sum())} failed')
             save_netcdf(dh, f'{out}_hydro.nc')
-            save_netcdf(runoff_metrics(dh), f'{out}_runoff_metrics.nc')
+
             log.update(hydro_runs=len(idx),
                        hydro_failed=int((dh.status != 'ok').sum()),
                        hydro_wall_time_s=dh.attrs['wall_time_s'],
@@ -224,6 +317,8 @@ def main(argv=None):
         # after the end of the historical climate data
         for ssp in (args.ssps if args.gcm else []):
             t0 = time.time()
+            say.info(f'=== Projection {args.gcm} {ssp}: {len(idx)} particles '
+                     f'until {args.projection_end_year}')
             suffix = process_era5_corrected_gcm(gdir, args.gcm, ssp,
                                                 gcm_dir=args.gcm_dir)
             dp = dynamic_hydro_rerun(
@@ -233,19 +328,25 @@ def main(argv=None):
                 n_workers=args.n_workers)
             dp.attrs['wall_time_s'] = time.time() - t0
             save_netcdf(dp, f'{out}_hydro_{args.gcm}_{ssp}.nc')
-            save_netcdf(runoff_signatures(dp),
-                        f'{out}_runoff_signatures_{args.gcm}_{ssp}.nc')
+
             log[f'projection_{args.gcm}_{ssp}'] = dict(
                 runs=len(idx), failed=int((dp.status != 'ok').sum()),
                 wall_time_s=dp.attrs['wall_time_s'])
             write_log()
+            say.info(f'=== Projection {args.gcm} {ssp} done in '
+                     f'{dp.attrs["wall_time_s"] / 60:.1f} min, '
+                     f'{int((dp.status != "ok").sum())} failed')
         log['status'] = 'ok'
     except Exception:
         log['status'] = 'error'
         log['error'] = traceback.format_exc()
         write_log()
+        say.error(f'=== {rgi_id}: FAILED after '
+                  f'{(time.time() - t_start) / 60:.1f} min (traceback below '
+                  f'and in {out}_log.json)')
         raise
     write_log()
+    say.info(f'=== {rgi_id}: done in {(time.time() - t_start) / 60:.1f} min')
 
 
 if __name__ == '__main__':  # needed: the particles run in new processes

@@ -3,10 +3,10 @@
 Two parts:
 
 - :py:func:`dynamic_observations` reads the observations of a glacier and
-  their errors (the ``sigma`` AdaPBS uses): the geodetic MB (Hugonnet et al.,
-  2021), the RGI area and the IceBoost v2 mean thickness (volume / area) or
-  volume, at ``state_year`` (the RGI date + 1, i.e. the end of the RGI year).
-  It returns an :py:class:`Observations` object.
+  their errors (the ``sigma`` AdaPBS uses), any of: the geodetic MB
+  (Hugonnet et al., 2021), the RGI area and the IceBoost v2 mean thickness
+  (volume / area) or volume, at ``state_year`` (the RGI date + 1, i.e. the
+  end of the RGI year). It returns an :py:class:`Observations` object.
 - :py:func:`model_counterparts` computes, from the output of one run of
   :py:func:`oggm_adapbs.dynamic.run.run_dynamic_particle`, the model's value
   of each observation (the "prediction" of the run). It is cheap: it uses the
@@ -41,6 +41,31 @@ ICEBOOST_FILES = {'6': 'iceboost_compiled_rgi60_v20260705.parquet',
 PARTICLE_OBS = ['dmdtda', 'area', 'volume', 'thickness']
 OBS_UNITS = {'dmdtda': 'kg m-2 yr-1', 'area': 'km2', 'volume': 'km3',
              'thickness': 'm'}
+# Other names accepted for the observations
+OBS_ALIASES = {'mb': 'dmdtda'}
+
+
+def check_obs_names(obs_names):
+    """The observation names, checked: at least one, each from
+    ``PARTICLE_OBS`` (or ``OBS_ALIASES``), not both thickness and volume
+    (the same data). Duplicates are dropped; the order is kept."""
+    if isinstance(obs_names, str):
+        obs_names = [obs_names]
+    names = []
+    for n in obs_names:
+        n = OBS_ALIASES.get(n, n)
+        if n not in PARTICLE_OBS:
+            raise InvalidParamsError(
+                f'Unknown observation: {n} (choose from {PARTICLE_OBS} or '
+                f'{list(OBS_ALIASES)})')
+        if n not in names:
+            names.append(n)
+    if not names:
+        raise InvalidParamsError('At least one observation is needed.')
+    if 'thickness' in names and 'volume' in names:
+        raise InvalidParamsError('Choose thickness or volume, not both: they '
+                                 'are the same data.')
+    return names
 
 
 def iceboost_volume(gdir, file_path=None, return_area=False):
@@ -246,9 +271,10 @@ class Observations:
 
         For the thickness, the bounds are converted to a volume with the area
         target (approximately: the model area is not exactly the target).
-        None if n_sigma is None.
+        None if n_sigma is None, or without a volume or thickness
+        observation.
         """
-        if n_sigma is None:
+        if n_sigma is None or not ({'volume', 'thickness'} & set(self.names)):
             return None
         if 'volume' in self.names:
             k, to_volume = self.names.index('volume'), 1.  # km3
@@ -275,17 +301,24 @@ def dynamic_observations(gdir, *,
                          ref_volume_err=None,
                          volume_file_path=None,
                          volume_rel_err=0.2,
-                         volume_err_factor=0.5):
+                         volume_err_factor=0.5,
+                         obs_names=None):
     """The observations of a glacier and their errors.
 
-    Three observations: the geodetic MB (per RGI area), the area (ice
-    thicker than 2 m) and the mean thickness or the volume at
-    ``state_year``.
+    Any of: the geodetic MB (per RGI area), the area (ice thicker than
+    2 m) and the mean thickness or the volume at ``state_year``. By default
+    all three (MB, area, mean thickness). Only the data of the chosen
+    observations are read (e.g. no IceBoost without thickness or volume).
 
     Parameters
     ----------
     gdir : :py:class:`oggm.GlacierDirectory`
         the glacier directory
+    obs_names : list of str, optional
+        the observations to use: one or more of 'dmdtda' (or 'mb'), 'area',
+        'thickness', 'volume' (not both of the last two). Each must have a
+        finite value and a finite, positive error. Default: 'dmdtda',
+        'area' and ``volume_target``
     state_year : int, optional
         the year of the area and volume targets. Default: RGI date + 1
     settings_filesuffix : str
@@ -308,7 +341,8 @@ def dynamic_observations(gdir, *,
         'thickness' (default): the mean thickness, IceBoost volume / IceBoost
         area against model volume / model area (all the ice). Less dependent
         on the glacier size, and not as correlated with the area target as
-        the volume. 'volume': the volume.
+        the volume. 'volume': the volume. Only used if ``obs_names`` is
+        not given (else: 'thickness' or 'volume' in ``obs_names``)
     ref_volume, ref_volume_err : float, optional
         use this volume and error (km3) instead of IceBoost. The thickness
         is then ref_volume / ref_area.
@@ -329,57 +363,83 @@ def dynamic_observations(gdir, *,
     -------
     an :py:class:`Observations`
     """
-    if volume_target not in ('thickness', 'volume'):
-        raise InvalidParamsError(f'Unknown volume_target: {volume_target}')
+    if obs_names is None:
+        if volume_target not in ('thickness', 'volume'):
+            raise InvalidParamsError(
+                f'Unknown volume_target: {volume_target}')
+        obs_names = ['dmdtda', 'area', volume_target]
+    names = check_obs_names(obs_names)
     if state_year is None:
         state_year = gdir.rgi_date + 1
     state_year = int(state_year)
-
-    # Geodetic MB
+    # The MB period is needed even without the MB observation: the runs go
+    # to its end
     if ref_mb_period is None:
         ref_mb_period = gdir.settings['geodetic_mb_period']
-    if ref_mb is None:
-        ref_mb, ref_mb_err = geodetic_mb(gdir, ref_mb_period,
-                                         file_path=mb_file_path)
-    elif ref_mb_err is None:
-        raise InvalidParamsError('ref_mb_err is required with ref_mb.')
-
-    # Area
     if ref_area is None:
         ref_area = gdir.rgi_area_km2
-    fls = gdir.read_store('model_flowlines', filesuffix=settings_filesuffix)
-    step = terminus_step_km2(fls)
-    sigma_area = area_error_km2(ref_area, step, area_err=area_err,
-                                area_k=area_k)
+    values, errors, settings = {}, {}, {}
+
+    # Geodetic MB
+    if 'dmdtda' in names:
+        if ref_mb is None:
+            ref_mb, ref_mb_err = geodetic_mb(gdir, ref_mb_period,
+                                             file_path=mb_file_path)
+        elif ref_mb_err is None:
+            raise InvalidParamsError('ref_mb_err is required with ref_mb.')
+        values['dmdtda'] = ref_mb
+        errors['dmdtda'] = ref_mb_err * mb_err_factor
+        settings.update(mb_err_factor=mb_err_factor)
+
+    # Area
+    if 'area' in names:
+        fls = gdir.read_store('model_flowlines',
+                              filesuffix=settings_filesuffix)
+        step = terminus_step_km2(fls)
+        values['area'] = ref_area
+        errors['area'] = area_error_km2(ref_area, step, area_err=area_err,
+                                        area_k=area_k)
+        settings.update(area_step_km2=step, area_err=area_err, area_k=area_k)
 
     # Volume or mean thickness
-    if ref_volume is None:
-        ref_volume, ref_volume_err, vol_area = iceboost_volume(
-            gdir, volume_file_path, return_area=True)
-    elif ref_volume_err is None and volume_rel_err is None:
-        raise InvalidParamsError('ref_volume_err or volume_rel_err is '
-                                 'required with ref_volume.')
-    else:
-        vol_area = ref_area
-    if volume_target == 'volume':
-        ref_v = ref_volume  # km3
-    else:
-        ref_v = ref_volume / vol_area * 1e3  # km3 / km2 -> m
-    if volume_rel_err is not None:
-        sigma_v = volume_rel_err * ref_v
-    else:
-        sigma_v = ref_volume_err / ref_volume * ref_v * volume_err_factor
+    vt = [n for n in names if n in ('thickness', 'volume')]
+    if vt:
+        vt = vt[0]
+        if ref_volume is None:
+            ref_volume, ref_volume_err, vol_area = iceboost_volume(
+                gdir, volume_file_path, return_area=True)
+        elif ref_volume_err is None and volume_rel_err is None:
+            raise InvalidParamsError('ref_volume_err or volume_rel_err is '
+                                     'required with ref_volume.')
+        else:
+            vol_area = ref_area
+        if vt == 'volume':
+            ref_v = ref_volume  # km3
+        else:
+            ref_v = ref_volume / vol_area * 1e3  # km3 / km2 -> m
+        if volume_rel_err is not None:
+            sigma_v = volume_rel_err * ref_v
+        else:
+            sigma_v = ref_volume_err / ref_volume * ref_v * volume_err_factor
+        values[vt], errors[vt] = ref_v, sigma_v
+        settings.update(volume_target=vt,
+                        volume_rel_err=np.nan if volume_rel_err is None
+                        else volume_rel_err,
+                        volume_err_factor=volume_err_factor)
 
-    settings = dict(area_step_km2=step, mb_err_factor=mb_err_factor,
-                    area_err=area_err, area_k=area_k,
-                    volume_target=volume_target,
-                    volume_rel_err=np.nan if volume_rel_err is None
-                    else volume_rel_err,
-                    volume_err_factor=volume_err_factor)
+    # Each observation needs a value and an error (AdaPBS's sigma)
+    for n in names:
+        v, e = values[n], errors[n]
+        if not np.isfinite(v):
+            raise InvalidParamsError(f'{gdir.rgi_id}: no value for the '
+                                     f'observation {n}.')
+        if not (np.isfinite(e) and e > 0):
+            raise InvalidParamsError(f'{gdir.rgi_id}: the error of the '
+                                     f'observation {n} must be finite and '
+                                     f'positive (got {e}).')
     return Observations(
-        names=['dmdtda', 'area', volume_target],
-        values=np.array([ref_mb, ref_area, ref_v], dtype=float),
-        errors=np.array([ref_mb_err * mb_err_factor, sigma_area, sigma_v],
-                        dtype=float),
+        names=names,
+        values=np.array([values[n] for n in names], dtype=float),
+        errors=np.array([errors[n] for n in names], dtype=float),
         state_year=state_year, mb_period=ref_mb_period,
         ref_area_km2=ref_area, settings=settings)

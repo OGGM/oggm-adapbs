@@ -124,6 +124,11 @@ def parse_args(argv=None):
                         'weight')
     p.add_argument('--ref-area-yr', type=int, default=2000,
                    help='year of the glacier area defining the catchment')
+    p.add_argument('--hydro-end-year', type=int, default=None,
+                   help='end of the hydro rerun (January 1, e.g. 2026 for '
+                        'the runoff until 2025), beyond the observations. '
+                        'None: the end of the AdaPBS runs (the end of the '
+                        'MB period)')
     # Projections
     p.add_argument('--gcm', default=None,
                    help='project the plausible runs with this GCM of '
@@ -300,6 +305,7 @@ def main(argv=None):
                      f'area of {args.ref_area_yr}')
             dh = dynamic_hydro_rerun(gdir, ds, idx, w,
                                      ref_area_yr=args.ref_area_yr,
+                                     end_year=args.hydro_end_year,
                                      n_workers=args.n_workers)
             dh.attrs['wall_time_s'] = time.time() - t0
             say.info(f'=== Hydro rerun done in '

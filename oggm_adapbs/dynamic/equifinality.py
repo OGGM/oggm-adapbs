@@ -532,6 +532,7 @@ def run_settings(ds):
 
 def dynamic_hydro_rerun(gdir, ds, particles=None, weights=None, *,
                         ref_area_yr=2000,
+                        end_year=None,
                         gcm_filesuffix=None,
                         projection_end_year=2101,
                         n_workers=None):
@@ -544,8 +545,11 @@ def dynamic_hydro_rerun(gdir, ds, particles=None, weights=None, *,
     with :py:func:`oggm_adapbs.dynamic.run.run_dynamic_particle` and
     ``hydro=True``. The glaciers are the same as in the AdaPBS run.
 
-    With ``gcm_filesuffix``, the historical run goes on until the end of the
-    historical climate data (e.g. 2026 with ERA5 until 2025), then the
+    By default the runs end where the AdaPBS runs ended (the end of the MB
+    period, or the state year). With ``end_year``, the historical run goes on
+    until this year, beyond the observations (e.g. 2026 for the runoff until
+    2025). With ``gcm_filesuffix``, the historical run goes on until the end of
+    the historical climate data (e.g. 2026 with ERA5 until 2025), then the
     projection runs with the GCM climate until ``projection_end_year``.
 
     Parameters
@@ -563,6 +567,11 @@ def dynamic_hydro_rerun(gdir, ds, particles=None, weights=None, *,
         the year of the glacier area which defines the catchment of the
         runoff (default 2000, see
         :py:func:`oggm_adapbs.dynamic.run.run_dynamic_particle`)
+    end_year : int, optional
+        the end of the historical run (January 1: 2026 for the runoff until
+        2025, the last year being NaN). Not earlier than the end of the
+        AdaPBS runs, and not with gcm_filesuffix. Default: the end of the
+        AdaPBS runs
     gcm_filesuffix : str, optional
         the projection climate (see
         :py:func:`oggm_adapbs.dynamic.run.process_era5_corrected_gcm`)
@@ -591,6 +600,19 @@ def dynamic_hydro_rerun(gdir, ds, particles=None, weights=None, *,
                                  f'{gdir.rgi_id}.')
 
     run_kwargs = run_settings(ds)
+    if end_year is not None:
+        if gcm_filesuffix is not None:
+            raise InvalidParamsError('Give end_year or gcm_filesuffix, not '
+                                     'both: with a GCM, the historical run '
+                                     'ends with the historical climate data.')
+        if end_year < run_kwargs['end_year']:
+            raise InvalidParamsError(f'end_year ({end_year}) is before the end '
+                                     f'of the AdaPBS runs '
+                                     f'({run_kwargs["end_year"]}).')
+        check_climate_period(gdir, run_kwargs['state_year']
+                             - run_kwargs['spinup_years'], end_year,
+                             run_kwargs['settings_filesuffix'])
+        run_kwargs['end_year'] = end_year
     if gcm_filesuffix is not None:
         run_kwargs['end_year'] = historical_climate_end_year(
             gdir, run_kwargs['settings_filesuffix'])
@@ -642,6 +664,7 @@ def dynamic_hydro_rerun(gdir, ds, particles=None, weights=None, *,
         'is larger; the last year is NaN)')
     out['status'] = ('particle', status.astype(str))
     out.attrs.update(rgi_id=gdir.rgi_id, ref_area_yr=ref_area_yr,
+                     end_year=run_kwargs['end_year'],
                      calibrate_params=list(np.atleast_1d(
                          ds.attrs['calibrate_params'])),
                      **{k: ds.attrs[k] for k in ['state_year', 'spinup_years',

@@ -438,6 +438,24 @@ class TestDynamic:
                         ds.volume_km3.sel(particle=idx).isel(time=slice(10,
                                                                         None)))
         assert_allclose(dh.melt_f, ds.melt_f.sel(particle=idx))
+        assert dh.attrs['end_year'] == ds.attrs['end_year']
+
+        # Longer than the AdaPBS runs: the same until their end, then more
+        end = ds.attrs['end_year']
+        dl = dynamic_hydro_rerun(gdir, ds, idx, w, ref_area_yr=1990,
+                                 end_year=end + 2)
+        assert np.all(dl.status == 'ok')
+        assert dl.attrs['end_year'] == end + 2
+        assert dl.time.values[-1] == end + 2
+        assert_allclose(dl.volume_km3.sel(time=dh.time), dh.volume_km3)
+        assert_allclose(dl.runoff.sel(time=slice(None, end - 1)),
+                        dh.runoff.sel(time=slice(None, end - 1)))
+        assert np.all(np.isfinite(dl.runoff.sel(time=end + 1)))
+        with pytest.raises(InvalidParamsError):
+            dynamic_hydro_rerun(gdir, ds, idx, w, end_year=end - 1)
+        with pytest.raises(InvalidParamsError):
+            dynamic_hydro_rerun(gdir, ds, idx, w, end_year=end + 2,
+                                gcm_filesuffix='_x')
 
         assert not [f for f in os.listdir(gdir.dir) if 'adapbs' in f]
 

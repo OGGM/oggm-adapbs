@@ -54,6 +54,7 @@ from functools import partial
 
 import numpy as np
 import xarray as xr
+import yaml
 
 from oggm import cfg
 from oggm.exceptions import InvalidParamsError
@@ -583,6 +584,10 @@ def _run_hydro(gdir, output_filesuffix, settings_filesuffix=None, **kwargs):
 
 def _init_worker(cfg_contents):
     cfg.unpack_config(cfg_contents)
+    # OGGM reads the settings files again at each run: the C parser of yaml
+    # (same results) makes the runs about 20% faster
+    if hasattr(yaml, 'CSafeLoader'):
+        yaml.safe_load = partial(yaml.load, Loader=yaml.CSafeLoader)
     logging.getLogger('oggm').setLevel(logging.ERROR)
     warnings.simplefilter('ignore', category=RuntimeWarning)
     # Preprocessed directories have pickle files: one warning per worker
@@ -619,10 +624,13 @@ class ParticlePool:
         self.n_workers = n_workers
         self.pool = None
         if n_workers is not None and n_workers > 1:
-            # The workers get OGGM's configuration of this process
+            # The workers get OGGM's configuration of this process, without
+            # its cache of data files (read again if needed): with the temp
+            # bias table (1.6 MB) the workers start one by one, 1 s each
+            cfg_contents = {**cfg.pack_config(), 'DATA': {}}
             self.pool = mp.get_context('spawn').Pool(
                 n_workers, initializer=_init_worker,
-                initargs=(cfg.pack_config(),))
+                initargs=(cfg_contents,))
 
     def __enter__(self):
         return self

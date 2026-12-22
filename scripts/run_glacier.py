@@ -93,6 +93,12 @@ def parse_args(argv=None):
                    help='temp_bias bounds: informed value +- this (K)')
     p.add_argument('--glen-a-range', type=float, default=1,
                    help='log10 A factor bounds: +- this')
+    p.add_argument('--melt-f-min', type=float, default=None,
+                   help='melt_f lower bound (kg m-2 day-1 K-1). None: '
+                        'melt_f_min of the OGGM settings')
+    p.add_argument('--melt-f-max', type=float, default=None,
+                   help='melt_f upper bound. None: melt_f_max of the OGGM '
+                        'settings')
     p.add_argument('--prcp-fac-min', type=float, default=0.5)
     p.add_argument('--prcp-fac-max', type=float, default=5)
     p.add_argument('--offset-min', type=float, default=-3,
@@ -161,10 +167,11 @@ def init_gdir(rgi_id, args):
 
 
 def wide_prior(gdir, args):
-    """The bounds and centres of the wide prior of the notebooks: OGGM's
-    bounds for melt_f, prcp_fac between prcp_fac_min and prcp_fac_max (both
-    in log10), the informed temp_bias +- temp_bias_range, A from 0.1 to 10
-    times the default, the initial state offset between offset_min and
+    """The bounds and centres of the wide prior of the notebooks: melt_f
+    between melt_f_min and melt_f_max (default: OGGM's bounds), prcp_fac
+    between prcp_fac_min and prcp_fac_max (both in log10), the informed
+    temp_bias +- temp_bias_range, A from 0.1 to 10 times the default
+    (glen_a_range), the initial state offset between offset_min and
     offset_max, and the --climate-params which vary between their min and
     max. The centres are mid-range."""
     import numpy as np
@@ -172,8 +179,11 @@ def wide_prior(gdir, args):
     tb = dynamic_prior(gdir, temp_bias_file_path=args.temp_bias_file
                        )['centre']['temp_bias']
     s = gdir.settings
-    bounds = {'log10_melt_f': tuple(np.log10([s['melt_f_min'],
-                                              s['melt_f_max']])),
+    melt_f_min = (s['melt_f_min'] if args.melt_f_min is None
+                  else args.melt_f_min)
+    melt_f_max = (s['melt_f_max'] if args.melt_f_max is None
+                  else args.melt_f_max)
+    bounds = {'log10_melt_f': tuple(np.log10([melt_f_min, melt_f_max])),
               'log10_prcp_fac': tuple(np.log10([args.prcp_fac_min,
                                                 args.prcp_fac_max])),
               'temp_bias': (tb - args.temp_bias_range,

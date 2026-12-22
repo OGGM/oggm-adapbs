@@ -15,8 +15,7 @@ This puts the other modules together:
 This is :py:func:`dynamic_equifinality_adapbs`. Its output keeps all the runs
 and their weights. Then :py:func:`select_particles` chooses the plausible
 runs, and :py:func:`dynamic_hydro_rerun` runs them again with OGGM's
-hydrological output, for the metrics of
-:py:mod:`oggm_adapbs.dynamic.metrics`.
+hydrological output.
 
 Please cite the AdaPBS and MuSA papers (see :py:mod:`oggm_adapbs.adapbs`).
 """
@@ -51,7 +50,9 @@ def dynamic_prior(gdir, calibrate_params=DYNAMIC_PARAMS, *,
                   prcp_fac_range=2.,
                   temp_bias_range=3.,
                   glen_a_range=1.,
-                  initial_state_temp_range=2.):
+                  initial_state_temp_range=2.,
+                  phase_shift_range=3.,
+                  temp_melt_range=1.):
     """The default prior of :py:func:`dynamic_equifinality_adapbs`.
 
     The MB parameters as in :py:func:`oggm_adapbs.massbalance.mb_prior`
@@ -64,6 +65,10 @@ def dynamic_prior(gdir, calibrate_params=DYNAMIC_PARAMS, *,
       A * 10)
     - initial_state_temp_offset: centre 0, bounds +-
       initial_state_temp_range (K)
+    - only if they vary or are in ``prior_centre`` (otherwise the particles
+      keep the values of the settings): phase_shift, centre 0, bounds +-
+      phase_shift_range (K); temp_melt, centre the one of the settings,
+      bounds +- temp_melt_range (C)
 
     Parameters
     ----------
@@ -86,6 +91,10 @@ def dynamic_prior(gdir, calibrate_params=DYNAMIC_PARAMS, *,
         range of the log10_glen_a_factor bounds around the centre
     initial_state_temp_range : float
         range of the initial_state_temp_offset bounds around the centre (K)
+    phase_shift_range : float
+        range of the phase_shift bounds around the centre (K)
+    temp_melt_range : float
+        range of the temp_melt bounds around the centre (C)
 
     Returns
     -------
@@ -132,6 +141,15 @@ def dynamic_prior(gdir, calibrate_params=DYNAMIC_PARAMS, *,
     c = centre['initial_state_temp_offset']
     bounds['initial_state_temp_offset'] = (c - initial_state_temp_range,
                                            c + initial_state_temp_range)
+    # The CLIMATE_PARAMS: only if they vary or are given, so that the
+    # particles keep the values of the settings otherwise
+    climate_defaults = {'phase_shift': (0., phase_shift_range),
+                        'temp_melt': (float(gdir.settings['temp_melt']),
+                                      temp_melt_range)}
+    for p, (c, r) in climate_defaults.items():
+        if p in calibrate_params or p in prior_centre:
+            centre.setdefault(p, c)
+            bounds[p] = (centre[p] - r, centre[p] + r)
     for k, v in prior_bounds.items():
         if k not in MB_PARAMS:
             bounds[k] = v
@@ -178,7 +196,9 @@ def dynamic_equifinality_adapbs(gdir, *,
     glacier matches the observations (see :py:mod:`oggm_adapbs.dynamic` for
     the purpose and :py:mod:`oggm_adapbs.dynamic.run` for the model): by
     default the geodetic MB, the area (``area_min_h``, ice thicker than 2 m)
-    and the mean thickness (volume / total area) at ``state_year``. Nothing
+    and the mean thickness (volume / total area) at ``state_year``; any of
+    them with ``obs_names`` (see
+    :py:func:`oggm_adapbs.dynamic.observations.dynamic_observations`). Nothing
     is written to the glacier directory (the particles' files are deleted).
 
     Parameters
@@ -206,7 +226,8 @@ def dynamic_equifinality_adapbs(gdir, *,
     reject_sigma : float or None
         reject particles whose inverted volume (or volume / ref_area) is
         further than reject_sigma errors from the target, before the
-        dynamical runs (they get a zero weight). None: no rejection
+        dynamical runs (they get a zero weight). None, or no volume or
+        thickness observation: no rejection
     calibrate_params : list of str
         the parameters which vary (any of ``ALL_DYNAMIC_PARAMS``). The others
         stay at their prior centre
@@ -323,7 +344,7 @@ def dynamic_equifinality_adapbs(gdir, *,
     prior_sd = np.broadcast_to(prior_sd, x_c.shape).astype(float)
     ds.attrs.update(rgi_id=gdir.rgi_id,
                     prior_sd=prior_sd,
-                    reject_sigma=np.nan if reject_sigma is None
+                    reject_sigma=np.nan if volume_bounds is None
                     else reject_sigma,
                     n_particles=n_particles, max_iterations=max_iterations,
                     neff_threshold=neff_threshold)
@@ -511,6 +532,7 @@ def run_settings(ds):
 
 def dynamic_hydro_rerun(gdir, ds, particles=None, weights=None, *,
                         ref_area_yr=2000,
+                        end_year=None,
                         gcm_filesuffix=None,
                         projection_end_year=2101,
                         n_workers=None):
@@ -523,8 +545,11 @@ def dynamic_hydro_rerun(gdir, ds, particles=None, weights=None, *,
     with :py:func:`oggm_adapbs.dynamic.run.run_dynamic_particle` and
     ``hydro=True``. The glaciers are the same as in the AdaPBS run.
 
-    With ``gcm_filesuffix``, the historical run goes on until the end of the
-    historical climate data (e.g. 2026 with ERA5 until 2025), then the
+    By default the runs end where the AdaPBS runs ended (the end of the MB
+    period, or the state year). With ``end_year``, the historical run goes on
+    until this year, beyond the observations (e.g. 2026 for the runoff until
+    2025). With ``gcm_filesuffix``, the historical run goes on until the end of
+    the historical climate data (e.g. 2026 with ERA5 until 2025), then the
     projection runs with the GCM climate until ``projection_end_year``.
 
     Parameters
@@ -542,6 +567,11 @@ def dynamic_hydro_rerun(gdir, ds, particles=None, weights=None, *,
         the year of the glacier area which defines the catchment of the
         runoff (default 2000, see
         :py:func:`oggm_adapbs.dynamic.run.run_dynamic_particle`)
+    end_year : int, optional
+        the end of the historical run (January 1: 2026 for the runoff until
+        2025, the last year being NaN). Not earlier than the end of the
+        AdaPBS runs, and not with gcm_filesuffix. Default: the end of the
+        AdaPBS runs
     gcm_filesuffix : str, optional
         the projection climate (see
         :py:func:`oggm_adapbs.dynamic.run.process_era5_corrected_gcm`)
@@ -570,6 +600,19 @@ def dynamic_hydro_rerun(gdir, ds, particles=None, weights=None, *,
                                  f'{gdir.rgi_id}.')
 
     run_kwargs = run_settings(ds)
+    if end_year is not None:
+        if gcm_filesuffix is not None:
+            raise InvalidParamsError('Give end_year or gcm_filesuffix, not '
+                                     'both: with a GCM, the historical run '
+                                     'ends with the historical climate data.')
+        if end_year < run_kwargs['end_year']:
+            raise InvalidParamsError(f'end_year ({end_year}) is before the end '
+                                     f'of the AdaPBS runs '
+                                     f'({run_kwargs["end_year"]}).')
+        check_climate_period(gdir, run_kwargs['state_year']
+                             - run_kwargs['spinup_years'], end_year,
+                             run_kwargs['settings_filesuffix'])
+        run_kwargs['end_year'] = end_year
     if gcm_filesuffix is not None:
         run_kwargs['end_year'] = historical_climate_end_year(
             gdir, run_kwargs['settings_filesuffix'])
@@ -621,6 +664,7 @@ def dynamic_hydro_rerun(gdir, ds, particles=None, weights=None, *,
         'is larger; the last year is NaN)')
     out['status'] = ('particle', status.astype(str))
     out.attrs.update(rgi_id=gdir.rgi_id, ref_area_yr=ref_area_yr,
+                     end_year=run_kwargs['end_year'],
                      calibrate_params=list(np.atleast_1d(
                          ds.attrs['calibrate_params'])),
                      **{k: ds.attrs[k] for k in ['state_year', 'spinup_years',

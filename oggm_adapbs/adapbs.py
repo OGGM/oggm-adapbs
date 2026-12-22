@@ -42,6 +42,12 @@ from scipy.special import expit, logit
 log = logging.getLogger(__name__)
 
 
+def _progress_bar(done, total, width=20):
+    """'[#####---------------]' for log messages."""
+    n = int(round(width * done / total)) if total else width
+    return '[' + '#' * n + '-' * (width - n) + ']'
+
+
 def glogit(x, x_min, x_max):
     """Bounded parameter space (x_min, x_max) -> normal space (generalized logit).
 
@@ -331,11 +337,19 @@ def run_adapbs(forward, obs, obs_err, x_min, x_max, *,
                                 n_failed_new=int(failed.sum()),
                                 neff=neff, neff_frac=diversity,
                                 clipped=doclip, log_evidence=log_z))
-        log.info(f'AdaPBS iteration {j + 1}: history={Nw}, Neff={neff:.1f}, '
-                 f'Neff/Ne={diversity:.3f}, failed runs={int(failed.sum())}')
+        bar = _progress_bar(j + 1, Nl)
+        log.info(f'AdaPBS iteration {j + 1}/{Nl} {bar} Neff/Ne={diversity:.3f} '
+                 f'(stops at {neff_threshold:g}), Neff={neff:.1f}, '
+                 f'history={Nw}, failed runs={int(failed.sum())}, '
+                 f'log evidence={log_z:.2f}')
 
         if not (doadapt and notlast):
-            pred_hist = np.reshape(pred_all[:, :, ells], (No, Nw), order='F').T
+            why = (f'Neff/Ne={diversity:.3f} reached {neff_threshold:g}'
+                   if not doadapt else
+                   f'max_iterations={Nl} reached, Neff/Ne={diversity:.3f} '
+                   f'below {neff_threshold:g}')
+            log.info(f'AdaPBS stopped after {j + 1} iterations: {why}')
+            pred_hist =np.reshape(pred_all[:, :, ells], (No, Nw), order='F').T
             theta_hist = np.reshape(props_all[:, :, ells], (Np, Nw), order='F')
             extras = {}
             if extras_hist[0]:

@@ -7,14 +7,11 @@
 1. AdaPBS: the plausible parameter sets (`dynamic_equifinality_adapbs`), saved
    to `<rgi_id>_adapbs.nc`;
 2. the plausible runs again, with OGGM's hydrological output
-   (`dynamic_hydro_rerun`), saved to `<rgi_id>_hydro.nc`, and their runoff
-   metrics (`runoff_metrics`), saved to `<rgi_id>_runoff_metrics.nc`;
+   (`dynamic_hydro_rerun`), saved to `<rgi_id>_hydro.nc`.
 3. with `--gcm` (e.g. `--gcm MRI-ESM2-0`): the same plausible runs projected
    until 2100 with the climate of this GCM of GlacierMIP4, for each scenario
    of `--ssps` (default: ssp126 ssp370 ssp585), saved to
-   `<rgi_id>_hydro_<gcm>_<ssp>.nc`, and their peak water and other runoff
-   signatures (`runoff_signatures`), saved to
-   `<rgi_id>_runoff_signatures_<gcm>_<ssp>.nc`;
+   `<rgi_id>_hydro_<gcm>_<ssp>.nc`
 4. a log, `<rgi_id>_log.json` (settings, run times, errors).
 
 The defaults are the settings of the notebooks (wide priors, 500 particles,
